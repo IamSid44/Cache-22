@@ -12,6 +12,8 @@ reference, a model of the cache, checks that (section 5).
 
 ![How every run is checked](img/verification.svg)
 
+*How every run is checked. The golden model defines correct results; the RTL's commit trace and final memory must match it exactly. What the trace cannot see (which line a cache evicts, whether two cache levels agree) is checked by a second reference, the cache model, and by assertions inside the RTL. Bugs planted in the cache, the cache hierarchy, the branch predictor or the prefetcher also run against that block's own testbench and behavioural model. Mutation testing plants each bug in turn; every one must make some check fail, and all of them are caught.*
+
 ## 1. Running the regression
 
 ```text
@@ -352,6 +354,8 @@ between; and an instruction that takes over another's table entry without
 inheriting its pattern.
 
 ![Planted bugs and what noticed them](img/planted_bugs.svg)
+
+*Mutation testing: 198 bugs planted in the RTL one at a time, all 198 caught. (a) Planted bugs by the part of the design they break. (b) The first check that noticed each: a wrong result (the commit trace or final memory image differs from the golden model), or, for the 52 bugs that change no program's result, only the cache model replaying the caches' event logs, only an invariant checked inside the RTL, or only a block's own testbench.*
 
 **Mutation check** (`tools/mutation.py`). A regression that always passes
 proves nothing unless it can fail. This script plants 198 realistic bugs in

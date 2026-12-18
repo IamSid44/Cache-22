@@ -11,6 +11,8 @@ predictor and prefetchers (sections 6, 8 and 9) are shared by both.
 
 ![The whole machine](img/system.svg)
 
+*The whole machine. Either core connects to the same memory subsystem. Dashed outlines mark blocks that are optional or parameterised: the branch predictor, the prefetchers, the D-cache's write and victim buffers, and the line arbiter and L2, which exist only together; without the L2 each first-level cache has its own port to main memory. Every simulation run writes the commit trace, compared with the golden model, and an event log per cache, replayed by the cache model. Sizes are the defaults: 1 KiB first-level caches, an 8 KiB 4-way L2 and 64 KiB of RAM, at 10 or 50 cycles per 32 B line in the measured machines. BTB: branch target buffer; L2: second-level cache.*
+
 The diagrams, from the whole machine down:
 
 | Level | Diagram | Section |
@@ -50,7 +52,7 @@ The diagrams, from the whole machine down:
 | `tb/bpred_tb.sv` | Unit testbench for the branch predictor |
 | `tb/prefetcher_tb.sv` | Unit testbench for the prefetcher |
 | `tools/sweep.py` | Design-space sweeps of the cache: fast simulators, the optimal replacement policy, miss classification, and the document and charts of [SWEEPS.md](SWEEPS.md) |
-| `tools/svgplot.py`, `tools/figures.py` | The charts and diagrams in `docs/img/`, written as SVG by plain Python |
+| `tools/figstyle.py`, `tools/svgplot.py`, `tools/figures.py`, `tools/diagrams.py` | The charts and block diagrams in `docs/img/`, written as SVG by plain Python: the shared paper style, chart panels, the charts and their captions, and the diagrams |
 
 Everything in `rtl/common/` is used by both cores. The two cores have the
 same ports, so the testbench and the memory subsystem do not know which one
@@ -61,6 +63,8 @@ an input for the second instruction of a fetch and a second commit report
 ## 2. The in-order pipeline
 
 ![The in-order core](img/core_inorder.svg)
+
+*The in-order five-stage pipeline; bars are the pipeline registers. Each instruction carries the next pc that fetch predicted for it, and the branch unit in EX compares it with the real one: if they differ it redirects fetch and squashes the two younger instructions. Traps and mret are taken in MEM, which redirects fetch to mtvec or mepc and squashes three; a flush has priority over a redirect. The hazard unit stalls PC and IF/ID and inserts a bubble into ID/EX when an instruction needs the result of a load or CSR read directly ahead of it. The forwarding muxes prefer the EX/MEM ALU result to the MEM/WB value, and the register file passes a write through to its read ports. The predictor is trained from EX. A D-cache miss holds every stage; an I-cache miss sends bubbles into ID. Omitted for clarity: the ALU's other operand choices (pc or 0 for the first, 4 for the second) and the commit report from MEM/WB. IF, ID, EX, MEM, WB: fetch, decode, execute, memory, write-back; CSR: control and status register; mtvec, mepc: trap vector and exception pc.*
 
 ```text
         +------+    +------+    +------+    +------+    +------+
@@ -202,6 +206,8 @@ thing that talks to memory ("The second level", below):
 
 ![The memory hierarchy](img/memory.svg)
 
+*The memory hierarchy of the second-level-cache measurements: the in-order core, a 1 KiB direct-mapped I-cache, a 1 KiB 4-way D-cache (8 sets), a shared 8 KiB 4-way L2 (64 sets, LRU, write-back) that answers a hit 4 cycles after the request, and main memory at 50 cycles per 32 B line. The arbiter passes one first-level request at a time to the L2. Dashed blocks are optional: a victim buffer that swaps a recently evicted line back in one extra cycle, and a write buffer that queues dirty victims and write-through stores (four entries drawn). With an inclusive L2 (dashed arrows) the L2 recalls a line from both first-level caches before evicting it. A load costs 1 cycle while its working set fits the D-cache, 7 while it fits the L2 (1 + 4 + 2, the D-cache adding 2 cycles to each miss) and 59 from memory, or 53 with no L2. L1, L2: first- and second-level cache.*
+
 ```text
             +----------------------- mem_subsystem -----------------------+
  core IF -->|  memory map --> instruction cache --+                       |
@@ -253,6 +259,8 @@ One module, `cache.sv`, serves as instruction cache, data cache and
 second-level cache.
 
 ![Inside the cache](img/cache.svg)
+
+*One access to the 1 KiB, 2-way set-associative data cache of the benchmark machines (16 sets of 32 B lines). The index selects one set (shaded) in both ways; each way compares its stored tag with the address tag, qualified by the valid bit; the matching way drives the line onto the output and the offset selects one 64-bit doubleword. A miss chooses a victim by the replacement policy (LRU, FIFO, random or pseudo-LRU) and refills the line from the next level in its latency plus 2 cycles. D: dirty bit; V: valid bit.*
 
 | Property | Choice |
 | --- | --- |
@@ -591,6 +599,8 @@ from the pc alone.
 
 ![The branch predictor](img/predictor.svg)
 
+*The branch predictor. (a) Lookup at fetch, from the pc alone: pc bits 7:2 select one of the 64 entries of the branch target buffer (BTB); if the entry is valid (V), its tag matches pc bits 63:8 and the upper bit of its 2-bit counter (Ctr) is set, the next pc is the stored target, otherwise pc + 4. Each instruction trains the table with its real outcome, from EX in the in-order core and at retirement in the out-of-order core; a taken branch with no entry takes one over. The two-wide core has a second lookup and a second training port on the same table. (b) The 2-bit saturating counter of one entry. T: taken; N: not taken. A new entry starts at 11; states 10 and 11 predict taken.*
+
 ```text
                  +--------------------- bpred ----------------------+
    pc ---------> | entry = pc bits      tag match?   counter top bit |--> taken?
@@ -754,6 +764,8 @@ algorithm with a reorder buffer, as developed in DDCA lectures 13 to 15.
 
 ![The out-of-order core](img/core_ooo.svg)
 
+*The out-of-order core: Tomasulo's algorithm with a reorder buffer. Instructions are renamed and dispatched in order, issue from the reservation stations when their operands are ready, broadcast results with their tag on the common data bus, and retire in order from the ROB head, where mispredictions and traps are also recovered. Shaded slots are occupied and the RAT tags are examples; both are illustrative. Default sizes: ROB 16, RS 8, LSQ 8 (the benchmark machines use 32, 16 and 16). The dashed ALU, and a second CDB, exist only at width 2. A load reads the D-cache once every older store address is known and none overlaps it; a store writes it at retirement. RAT: register alias table; Qj/Qk: tags of pending operands, Vj/Vk: their values; LSQ: load/store queue; CDB: common data bus; ROB: reorder buffer; ARF: architectural register file.*
+
 ```text
             in program order            out of order            in program order
   fetch --> decode, rename, --> [ reservation stations ] --> ALU --+
@@ -786,6 +798,8 @@ indirection instead of an associative search).
 ### The life of an instruction
 
 ![The life of an instruction](img/ooo_life.svg)
+
+*The life of one instruction in the out-of-order core, an add that writes a0, one column per cycle. At dispatch it receives ROB entry 5, the RAT maps a0 to tag 5, and it waits in a reservation station for an operand produced by entry 3. When tag 3 appears on the CDB the station captures the value; in the next cycle the instruction issues to the ALU and broadcasts its own result with tag 5, which also marks its ROB entry done. It retires when it reaches the ROB head, writing a0 to the ARF and clearing the RAT mapping if that still names entry 5. Tags and cycle counts are illustrative. RAT: register alias table; RS: reservation station; CDB: common data bus; ROB: reorder buffer; ARF: architectural register file.*
 
 1. **Dispatch** (one per cycle, in order). It gets the next ROB entry. For
    each source register the RAT is consulted. If the register is not being
@@ -885,6 +899,8 @@ always in slot 0. Nearly all of the work in going wide is deciding what the
 second of a pair may do in the same cycle as the first.
 
 ![The second slot of a two-wide core](img/ooo_pair.svg)
+
+*What the second slot of the two-wide core may do; slot 0 always holds the older instruction of a pair (s0, s1). Fetch: one I-cache access returns the instruction at pc + 4 as well, if both lie in one 32 B line and s0 is not predicted taken. Rename: if s1 reads the register s0 writes, it takes s0's tag (the ROB tail) instead of the RAT's; if both write the same register the RAT keeps s1's tag. Execute: unit U0 takes the oldest ready reservation station and U1 the next oldest, each with its own CDB; a load that completes takes a bus and U1 waits. Retire: the entry behind the head retires in the same cycle only under the conditions listed; when both write one register the ARF keeps the younger value. Table entries and shading are illustrative. RAT: register alias table; RS: reservation stations; CDB: common data bus; LSQ: load/store queue; ROB: reorder buffer; ARF: architectural register file.*
 
 | Stage | Width 1 | Added at width 2 |
 | --- | --- | --- |

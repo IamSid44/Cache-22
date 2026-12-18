@@ -17,6 +17,8 @@ platform, the golden model and the checking method that every phase relies on.
 
 ![How the project grew](img/growth.svg)
 
+*How the project grew, at the end of each phase that has its own commit: (a) lines of RTL, (b) lines of the code that checks it (testbenches, tools and unit tests), (c) bugs planted by the mutation check, (d) programs (directed tests and benchmark kernels). kLoC: thousands of lines of code, without blank lines, comments or docstrings.*
+
 ## 1. Starting point
 
 The [course project](https://github.com/IamSid44/RISC-V-Processor) is a single-cycle core and

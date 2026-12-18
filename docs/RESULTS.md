@@ -30,6 +30,8 @@ show.
 
 ![What each step bought](img/speedup.svg)
 
+*Cumulative speedup of each design step over the same five-stage in-order pipeline with no caches and a 10-cycle memory: geometric mean of the cycle counts of the 15 kernels in RTL simulation, every run checked against the golden model. Labels give the cumulative speedup and, in parentheses, the gain of that step alone. L1 I/D: 1 KiB direct-mapped instruction and data caches; 2-way: a 2-way data cache; BP: 64-entry BTB with 2-bit counters; PF: next-line instruction and stride data prefetchers; OoO: out-of-order core with a 32-entry ROB; 2-wide: two instructions per cycle.*
+
 - **The memory system matters most.** Caches in front of a 10-cycle memory
   are worth 6.0x. Everything done to the core afterwards is worth 1.28x.
 - **Out-of-order execution alone is worth 3%.** It removes waiting, not
@@ -112,6 +114,8 @@ cache at 1 KiB but makes it 2-way set-associative.
   0.3% of the ideal machine.
 ![The data cache: direct-mapped and two ways](img/caches.svg)
 
+*Data-cache miss rate of a 1 KiB data cache, direct-mapped and 2-way set-associative (32 B lines, LRU), for the 9 kernels with at least 1,000 data accesses; RTL counters, in-order core. Rates below 5% are labelled. conflict alternates between two arrays that map to the same sets; stride_walk touches 512 lines in turn, far more than 1 KiB holds.*
+
 - **The data cache helps exactly as much as the access pattern allows:**
 
   | Kernel | Data miss rate (`dm`) | Why |
@@ -153,6 +157,8 @@ two cycles.
 
 ![Branch prediction: wrong guesses per 1,000 instructions](img/branch.svg)
 
+*Branch and jump mispredictions per 1,000 retired instructions (MPKI) of the in-order core, for the 11 kernels with at least 60 MPKI without a predictor. None: fetch always predicts not taken, so every taken branch and every jump is mispredicted; 1-bit: a 64-entry BTB that repeats the last outcome; 2-bit: the same BTB with 2-bit saturating counters. A misprediction costs two cycles. 1 KiB caches (2-way data cache), memory 10 cycles per line.*
+
 - **Loop branches are predicted almost perfectly.** `loop_nest` falls from 4,607 mispredictions to 160
   and its IPC rises from 0.67 to 0.98. The 160 are the loop exits: 144 runs
   of the inner loop, 12 of the middle one, one of the outer, and three
@@ -192,6 +198,8 @@ two cycles.
 for data, which asks four strides ahead.
 
 ![Prefetching: cycles relative to no prefetching](img/prefetch.svg)
+
+*Cycles with prefetching, normalized to the same in-order machine without prefetchers (2-bit predictor, 1 KiB caches, 2-way data cache, memory 10 cycles per line); below 1.0 is faster. Kernels that either prefetcher changes by more than 3%. Next-line: both caches fetch the next line on a miss; stride: the instruction cache keeps next-line and the data cache learns a constant stride per load.*
 
 - **Sequential data is nearly free of misses.** `array_sum` drops from
   4,608 data misses to 9 with next-line prefetching and its IPC rises from
@@ -287,6 +295,8 @@ by side.
 
 ![Three cores on the same machine](img/cores.svg)
 
+*Instructions per cycle (IPC) of three cores on the same memory system (1 KiB caches, 2-way data cache, 2-bit predictor, next-line and stride prefetchers, memory 10 cycles per line), kernels sorted by the 2-wide IPC. The dashed line at 1 is the ceiling of any one-wide core. OoO: out-of-order (Tomasulo with a 32-entry ROB, 16 reservation stations, 16-entry load/store queue); gmean: geometric mean over the 15 kernels (labelled).*
+
 - **This is the first configuration that goes above one instruction per
   cycle**, and eight of the fifteen kernels do: `ilp_chains` 1.79,
   `conflict` 1.50, `loop_nest` 1.30, `matadd` 1.24, `branch_alt` 1.15,
@@ -351,6 +361,8 @@ this one looks past it for work that is ready. The two together are worth
 
 ![All steps together, kernel by kernel](img/speedup_kernels.svg)
 
+*Per-kernel speedup over the in-order pipeline with no caches and a 10-cycle memory after each cumulative design step, kernels sorted by final speedup; RTL simulation. gmean: geometric mean over the 15 kernels (labelled). L1 I/D: 1 KiB direct-mapped instruction and data caches; 2-way: a 2-way data cache; BP: 2-bit branch predictor; PF: next-line instruction and stride data prefetchers; OoO: out-of-order core with a 32-entry ROB; 2-wide: two instructions per cycle.*
+
 ### Phase 8: cache policies
 
 Phases 1 to 7 above added components. From here on the question is a
@@ -371,6 +383,8 @@ named policy should have.
 **Replacement.**
 
 ![Replacement policy](img/policy_repl.svg)
+
+*Cycles under three replacement policies, normalized to LRU, in a 1 KiB data cache of 8 sets of 4 ways (in-order core, memory 10 cycles per line); below 1.0 is faster than LRU. Only the 4 kernels on which a policy differs from LRU by more than 1.5% are shown; the other 15 are within 1.5% under all four. PLRU: tree pseudo-LRU. lru_fifo was written for LRU, ways_plus_one against it.*
 
 - **No policy is best everywhere, and the differences are concentrated in a
   few kernels.** Twelve of the nineteen kernels miss exactly as often under
@@ -402,6 +416,8 @@ named policy should have.
 write buffer, the cache of Phase 3.
 
 ![Stores: write policies and the write buffer](img/policy_write.svg)
+
+*Cycles under four store policies, normalized to write-back with write-allocate and no write buffer, for the 7 kernels that write-through slows by more than 10%. 1 KiB data cache of 8 sets of 4 ways, in-order core, memory 10 cycles per line. WT: write-through; WB: write-back; buffer: 4-entry write buffer; merging: 4-entry buffer that merges stores to the same line; no-alloc.: a store miss does not fetch the line.*
 
 - **Write-through without a write buffer is slower wherever there are
   stores**, by up to a factor of two: every store waits for memory.
@@ -460,7 +476,7 @@ prefetchers of `pf-stride`. All 21 kernels run on all five.
 
 ![A second cache level in front of a slow memory](img/hierarchy.svg)
 
-**What the second level buys.**
+*Cycles with an 8 KiB 4-way second-level cache (L2) that answers in 4 cycles, normalized to the two 1 KiB first-level caches alone, for all 21 kernels (sorted by the non-inclusive result); memory 50 cycles per line, in-order core. Below the dashed line at 1.0 the L2 helps; above it, it hurts. Inclusive: the L2 takes a line back from the first level before evicting it. gmean: geometric mean over the 21 kernels (labelled).*
 
 - **A third to a quarter of the cycles, where the data fits.** Over all 21
   kernels `h-l2` needs 0.57 of the cycles of `h-l1` (geometric mean). The
@@ -488,6 +504,8 @@ prefetchers of `pf-stride`. All 21 kernels run on all five.
   fetching.
 
 ![The staircase](img/staircase.svg)
+
+*Average cost of a load as one loop reads a working set of growing size (log scale). In-order core, 1 KiB 4-way L1D, 8 KiB 4-way L2 answering in 4 cycles, memory 50 cycles per line. Dotted lines mark the cache capacities: a load costs 1 cycle while the set fits the L1D, 7 while it fits the L2, and 53 (L1 only), 59 (L2) or 61 (inclusive L2) once it comes from memory.*
 
 **Measured against the formula.** Lecture 21 gives the time per access of a
 hierarchy as `T1 = t1 + m1 x T2` with `T2 = t2 + m2 x T3`, each miss rate
@@ -619,6 +637,8 @@ count.
 
 ![Miss rate against cache size](img/sweep_size.svg)
 
+*Data-cache miss rate against capacity and associativity: all data accesses of the 15 kernels with at least 1,000 of them, pooled; LRU replacement, 32 B lines; trace-driven cache model. DM: direct-mapped; FA: fully associative (LRU); OPT: fully associative with Belady's optimal replacement, a lower bound for any cache of that capacity.*
+
 - **What it shows.** All together, the miss rate falls from 50.9% in a
   256-byte direct-mapped data cache to 9.7% in 16 KiB. Up to 2 KiB a second
   way is worth more than twice the size: 1 KiB in two ways misses 34.6% of
@@ -643,7 +663,7 @@ count.
 
 ![Three results that go against the rule of thumb](img/anomalies.svg)
 
-**Line size.**
+*Three results against the rule of thumb, as data-cache misses counted by the trace-driven cache model (which matched the RTL's counters in every run where the two were compared); bars from 0, values labelled. (a) ways_plus_one cycles over five lines (4,005 accesses) in a 1 KiB cache: more ways, more misses, until a set holds all five. (b) stride_walk reads one value every 64 bytes, 512 lines in all (7,680 accesses): a 16 KiB cache as large as the data still misses on every access unless fully associative. (c) ways_plus_one in 8 sets of 4 ways under each replacement policy: LRU is the worst choice. DM: direct-mapped; FA: fully associative (LRU); PLRU: tree pseudo-LRU; OPT: Belady's optimal policy.*
 
 - **What it shows.** A kernel that walks through memory halves its misses
   each time the line doubles: `array_sum` misses on 100%, 50%, 25%, 12.5%
@@ -666,6 +686,8 @@ count.
 **Replacement policy against the optimal one.**
 
 ![Replacement policies against the optimal one](img/sweep_repl.svg)
+
+*Data-cache miss rate under each replacement policy in 8 sets of 4 ways (1 KiB, 32 B lines), trace-driven cache model, for the 8 kernels on which the policies differ most; all: the data accesses of all 15 kernels pooled (labelled). OPT: Belady's optimal policy, the lowest miss rate any policy can reach with these sets and ways; PLRU: tree pseudo-LRU.*
 
 - **What it shows.** In 8 sets of 4 ways, the four real policies miss
   between 1.22 and 1.37 times as often as the optimal one, all kernels
@@ -690,6 +712,8 @@ count.
 **Three kinds of miss.**
 
 ![Three kinds of miss](img/sweep_classes.svg)
+
+*Misses per data access of a 1 KiB data cache (LRU, 32 B lines), (a) direct-mapped and (b) 4-way, split into the three kinds of miss of DDCA lecture 22; trace-driven cache model. Compulsory: the first use of a line; capacity: the further misses of a fully associative cache of the same size with optimal replacement; conflict: every other miss, including what LRU loses to optimal replacement.*
 
 - **What it shows.** With the definitions of lecture 22, the kernels sort
   themselves the way they were built. `conflict` is 7,776 conflict misses
@@ -727,6 +751,8 @@ count.
 **Second-level cache: size and inclusion.**
 
 ![Cycles against second-level cache size](img/sweep_l2.svg)
+
+*Cycles against the capacity of a 4-way second-level cache (L2) that answers in 4 cycles, normalized to the same machine without an L2 (dashed line at 1.0): geometric mean over all 21 kernels, since the L2 also serves the instruction cache. RTL simulation; in-order core, 1 KiB first-level caches (data cache 4-way), memory 50 cycles per line. Inclusive: the L2 takes a line back from a first-level cache before evicting it.*
 
 - **What it shows.** A second level only pays once it is larger than the
   first. At 1 KiB, the size of each first-level cache, it is a loss (1.06 of
@@ -770,12 +796,16 @@ to show what it is for, against the same machine without it.
 
 ![Where each component helped most](img/gains.svg)
 
+*Where each component helped most: speedup of the same machine with the component over without it, each on the kernel (in parentheses) written to show what it is for; the dashed line marks no change. 2-way vs a direct-mapped data cache; victim buffer: 4 entries beside a direct-mapped data cache; BP: 2-bit branch predictor vs none; PF: prefetcher vs none (stride vs next-line: the stride data prefetcher in place of next-line; I-prefetch: next-line prefetching of both caches); OoO: out-of-order vs in-order core; 2-wide vs one-wide out-of-order; LRU vs FIFO and random vs LRU replacement; WT + buffer: a 4-entry write buffer under write-through; no-alloc. + merging: write-back without write-allocate and with a merging buffer, vs write-back with allocation; L2: an 8 KiB second level vs none, memory 50 cycles per line; L2 + victim buffer: a data victim buffer added above that L2.*
+
 ### Where a component did not help
 
 The same collection for the limits: each bar is one component on one
 kernel, against the same machine without it.
 
 ![Where a component did not help](img/no_help.svg)
+
+*Where a component did not help: cycles of the same machine with the component, normalized to without it, each on a kernel (in parentheses) written to show its limit; the dashed line at 1.0 marks no change and longer bars are slower. 2-wide vs one-wide out-of-order; 2-way vs a direct-mapped data cache; OoO: out-of-order vs in-order core; L2: an 8 KiB second level vs none, memory 50 cycles per line; 32-entry ROB: the out-of-order core with a 32-entry instead of a 16-entry ROB; next-line PF: next-line prefetching of both caches vs none; inclusive L2 vs no L2; LRU vs random and FIFO vs LRU replacement; WT, no buffer: write-through without a write buffer vs write-back; PF above L2: next-line and stride prefetchers added to the machine with an L2.*
 
 Every one of these was measured because a kernel had been written to look
 for it, or turned up in a kernel written for something else. The two at the

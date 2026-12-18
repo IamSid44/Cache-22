@@ -29,6 +29,19 @@ class FigureTests(unittest.TestCase):
             self.assertTrue(root.tag.endswith("svg"), name)
             self.assertIn("aria-label", root.attrib, name)
 
+    def test_every_chart_is_one_or_two_columns_wide_in_print_colours(self):
+        for name, svg in figures.charts(self.data).items():
+            root = ElementTree.fromstring(svg)
+            self.assertIn(root.get("width"), (str(figures.SINGLE), str(figures.DOUBLE)), name)
+            self.assertNotIn("prefers-color-scheme", svg, name)
+
+    def test_every_figure_has_a_caption(self):
+        captions = figures.captions(self.data)
+        self.assertEqual(set(captions), set(os.listdir(figures.IMG)))
+        for name, caption in captions.items():
+            self.assertTrue(caption.strip(), name)
+            self.assertNotIn("{", caption, name)
+
     def test_the_data_file_is_in_its_own_format(self):
         with open(figures.DATA, encoding="utf-8") as handle:
             text = handle.read()

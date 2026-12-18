@@ -1,10 +1,11 @@
 """Unit tests for the design-space sweeps (tools/sweep.py) and the chart
-writer (tools/svgplot.py)."""
+layer (tools/svgplot.py)."""
 
 import itertools
 import json
 import os
 import random
+import re
 import sys
 import tempfile
 import unittest
@@ -169,34 +170,59 @@ class RecorderTests(unittest.TestCase):
 
 class ChartTests(unittest.TestCase):
     def test_ticks(self):
-        self.assertEqual(svgplot.nice_ticks(0.37), [0, 0.1, 0.2, 0.3, 0.4])
-        self.assertEqual(svgplot.nice_ticks(1.0), [0, 0.25, 0.5, 0.75, 1.0])
-        self.assertEqual(svgplot.nice_ticks(950), [0, 250, 500, 750, 1000])
-        self.assertEqual(svgplot.nice_ticks(0), [0, 1])
+        self.assertEqual(svgplot.ticks(0.37), [0, 0.1, 0.2, 0.3, 0.4])
+        self.assertEqual(svgplot.ticks(1.0), [0, 0.25, 0.5, 0.75, 1.0])
+        self.assertEqual(svgplot.ticks(950), [0, 250, 500, 750, 1000])
+        self.assertEqual(svgplot.ticks(0), [0, 0.25, 0.5, 0.75, 1.0])
+        self.assertEqual(svgplot.ticks(1.096, lo=0.704), [0.7, 0.8, 0.9, 1.0, 1.1])
 
-    def figures(self):
-        lines = svgplot.line_panel(["a", "b", "c"], [("one", "s1", [1.0, 2.5, None]),
-                                                     ("two & <three>", "s2", [0.5, 0.25, 3])],
-                                   title="lines", reference=1.0)
-        bars = svgplot.bar_panel(["x", "y"], [("one", "o1", [1, 0]), ("two", "o5", [None, 4])],
-                                 y_title="count", value_labels=True)
-        stack = svgplot.hstack_panel(["p", "q"], [("one", "s1", [0.2, 0]), ("two", "s2", [0.1, 0.4])],
-                                     x_max=1.0, x_title="share")
-        rows = svgplot.hbar_panel([("first", "n", 1.0), ("second", "s1", 2.5, "note")],
-                                  x_title="times")
-        return svgplot.figure([lines, bars, stack, rows], cols=2, title="A <title>",
-                              subtitle=["first line", "second"], note="small print",
-                              legend=[("one", "s1", "line"), ("two & <three>", "s2", "box")])
+    def test_tick_labels_have_as_many_decimals_as_they_need(self):
+        self.assertEqual([svgplot.fmt([0, 0.25, 0.5])(v) for v in (0, 0.25)], ["0.00", "0.25"])
+        self.assertEqual(svgplot.fmt([0, 5000, 10000])(5000), "5,000")
+        self.assertEqual(svgplot.fmt([0, 0.25, 0.5], 100)(0.5), "50")
+
+    def figure(self):
+        cells = [
+            lambda svg, box: svgplot.lines(
+                svg, box, ["a", "b", "c"], [("one", [1.0, 2.5, 2.0], svgplot.ONE_LINE)],
+                [0, 1, 2, 3], str, "count", "x & <y>", ref=1.0),
+            lambda svg, box: svgplot.bars(
+                svg, box, ["x", "y", "gmean"], [("one", [1, 0, 1], svgplot.FILL["dm"]),
+                                                ("two & <three>", [3, 4, 3.5], svgplot.FILL["ss"])],
+                [0, 2, 4], str, "count", sep_before=2, ref=1.0,
+                value_labels=lambda g, s, v: [str(v)] if g == 2 else None),
+            lambda svg, box: svgplot.hstack(
+                svg, box, ["p", "q"], [("one", [0.2, 0], svgplot.FILL["compulsory"]),
+                                       ("two", [0.1, 0.4], svgplot.FILL["conflict"])],
+                [0, 0.5, 1.0], svgplot.fmt([0, 0.5, 1.0], 100), "share"),
+            lambda svg, box: svgplot.hbars(
+                svg, box, [("first", 1.0, svgplot.ONE), ("second", 2.5, svgplot.ONE)],
+                [0, 1, 2, 3], str, "times", value_fmt=str, ref=1.0)]
+        return svgplot.figure("A <figure>", svgplot.DOUBLE, cells, 120, cols=2,
+                              subs=["(a)", "(b)", "(c)", "(d)"],
+                              legend_entries=[("one", "line", svgplot.ONE_LINE),
+                                              ("two & <three>", "bar", svgplot.FILL["ss"])])
 
     def test_a_figure_is_well_formed_and_repeatable(self):
-        svg = self.figures()
-        self.assertEqual(svg, self.figures())
+        svg = self.figure()
+        self.assertEqual(svg, self.figure())
         root = ElementTree.fromstring(svg)
         self.assertTrue(root.tag.endswith("svg"))
-        self.assertIn("prefers-color-scheme:dark", svg)
+        self.assertEqual(root.get("width"), str(svgplot.DOUBLE))
+        self.assertEqual(root.get("aria-label"), "A <figure>")
 
-    def test_every_colour_has_a_light_and_a_dark_value(self):
-        self.assertEqual(set(svgplot.LIGHT), set(svgplot.DARK))
+    def test_a_figure_is_in_print_colours_only(self):
+        svg = self.figure()
+        self.assertNotIn("prefers-color-scheme", svg)
+        self.assertNotIn("<style", svg)
+        self.assertIn('fill="#ffffff"', svg)
+
+    def test_a_machine_looks_the_same_in_every_figure(self):
+        for config, style in svgplot.S["cfg"].items():
+            self.assertEqual(svgplot.FILL[config], style)
+        # Lines and bars of one associativity or machine share their colour.
+        for key in (1, 2, 4, 8, "full", "h-l2", "h-incl"):
+            self.assertEqual(svgplot.FILL[key]["fill"], svgplot.STROKE[key]["colour"], key)
 
 
 class DocumentTests(unittest.TestCase):
@@ -219,6 +245,15 @@ class DocumentTests(unittest.TestCase):
             self.assertEqual(svg, self.read("docs", "img", name), name)
             self.assertIn(f"img/{name}", markdown)
             ElementTree.fromstring(svg)
+
+    def test_every_chart_has_its_caption_under_it(self):
+        markdown, charts = sweep.document(self.data)
+        captions = sweep.captions(self.data)
+        self.assertEqual(set(captions), set(charts))
+        for name, caption in captions.items():
+            self.assertNotIn("{", caption, name)
+            self.assertRegex(markdown, rf"!\[[^\]]*\]\(img/{re.escape(name)}\)\n\n"
+                                       rf"\*{re.escape(caption)}\*\n", name)
 
     def test_the_data_file_is_in_its_own_format(self):
         self.assertEqual(sweep.dump(self.data), self.read("docs", "data", "sweeps.json"))

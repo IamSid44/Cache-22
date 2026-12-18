@@ -11,6 +11,8 @@ most (Phase 9).
 
 ![The whole machine](docs/img/system.svg)
 
+*The whole machine. Either core connects to the same memory subsystem. Dashed outlines mark blocks that are optional or parameterised: the branch predictor, the prefetchers, the D-cache's write and victim buffers, and the line arbiter and L2, which exist only together; without the L2 each first-level cache has its own port to main memory. Every simulation run writes the commit trace, compared with the golden model, and an event log per cache, replayed by the cache model. Sizes are the defaults: 1 KiB first-level caches, an 8 KiB 4-way L2 and 64 KiB of RAM, at 10 or 50 cycles per 32 B line in the measured machines. BTB: branch target buffer; L2: second-level cache.*
+
 The processor runs in simulation (Icarus Verilog). It was not synthesised,
 so every result is a count of clock cycles and nothing here says anything
 about clock frequency or area.
@@ -67,6 +69,8 @@ was measured, and what it leaves open. The documents in
 
 ![How every run is checked](docs/img/verification.svg)
 
+*How every run is checked. The golden model defines correct results; the RTL's commit trace and final memory must match it exactly. What the trace cannot see (which line a cache evicts, whether two cache levels agree) is checked by a second reference, the cache model, and by assertions inside the RTL. Bugs planted in the cache, the cache hierarchy, the branch predictor or the prefetcher also run against that block's own testbench and behavioural model. Mutation testing plants each bug in turn; every one must make some check fail, and all of them are caught.*
+
 ### Phase 1: a five-stage pipeline
 
 - **Problem.** A single-cycle core does all the work of an instruction in
@@ -88,6 +92,8 @@ was measured, and what it leaves open. The documents in
 - **Details.** [ARCHITECTURE.md, sections 2 and 3](docs/ARCHITECTURE.md#2-the-in-order-pipeline).
 
 ![The in-order core](docs/img/core_inorder.svg)
+
+*The in-order five-stage pipeline; bars are the pipeline registers. Each instruction carries the next pc that fetch predicted for it, and the branch unit in EX compares it with the real one: if they differ it redirects fetch and squashes the two younger instructions. Traps and mret are taken in MEM, which redirects fetch to mtvec or mepc and squashes three; a flush has priority over a redirect. The hazard unit stalls PC and IF/ID and inserts a bubble into ID/EX when an instruction needs the result of a load or CSR read directly ahead of it. The forwarding muxes prefer the EX/MEM ALU result to the MEM/WB value, and the register file passes a write through to its read ports. The predictor is trained from EX. A D-cache miss holds every stage; an I-cache miss sends bubbles into ID. Omitted for clarity: the ALU's other operand choices (pc or 0 for the first, 4 for the second) and the commit report from MEM/WB. IF, ID, EX, MEM, WB: fetch, decode, execute, memory, write-back; CSR: control and status register; mtvec, mepc: trap vector and exception pc.*
 
 ### Phase 2: exceptions
 
@@ -131,6 +137,8 @@ was measured, and what it leaves open. The documents in
 
 ![The data cache, direct-mapped and with two ways](docs/img/caches.svg)
 
+*Data-cache miss rate of a 1 KiB data cache, direct-mapped and 2-way set-associative (32 B lines, LRU), for the 9 kernels with at least 1,000 data accesses; RTL counters, in-order core. Rates below 5% are labelled. conflict alternates between two arrays that map to the same sets; stride_walk touches 512 lines in turn, far more than 1 KiB holds.*
+
 ### Phase 4: branch prediction
 
 - **Problem.** Fetch must choose the next address before it knows what the
@@ -156,6 +164,8 @@ was measured, and what it leaves open. The documents in
 
 ![Branch prediction](docs/img/branch.svg)
 
+*Branch and jump mispredictions per 1,000 retired instructions (MPKI) of the in-order core, for the 11 kernels with at least 60 MPKI without a predictor. None: fetch always predicts not taken, so every taken branch and every jump is mispredicted; 1-bit: a 64-entry BTB that repeats the last outcome; 2-bit: the same BTB with 2-bit saturating counters. A misprediction costs two cycles. 1 KiB caches (2-way data cache), memory 10 cycles per line.*
+
 ### Phase 5: prefetching
 
 - **Problem.** A program that walks through an array misses once per line,
@@ -177,6 +187,8 @@ was measured, and what it leaves open. The documents in
   [RESULTS.md, Phase 5](docs/RESULTS.md#phase-5-prefetching).
 
 ![Prefetching](docs/img/prefetch.svg)
+
+*Cycles with prefetching, normalized to the same in-order machine without prefetchers (2-bit predictor, 1 KiB caches, 2-way data cache, memory 10 cycles per line); below 1.0 is faster. Kernels that either prefetcher changes by more than 3%. Next-line: both caches fetch the next line on a miss; stride: the instruction cache keeps next-line and the data cache learns a constant stride per load.*
 
 ### Phase 6: out-of-order execution
 
@@ -202,6 +214,8 @@ was measured, and what it leaves open. The documents in
 
 ![The out-of-order core](docs/img/core_ooo.svg)
 
+*The out-of-order core: Tomasulo's algorithm with a reorder buffer. Instructions are renamed and dispatched in order, issue from the reservation stations when their operands are ready, broadcast results with their tag on the common data bus, and retire in order from the ROB head, where mispredictions and traps are also recovered. Shaded slots are occupied and the RAT tags are examples; both are illustrative. Default sizes: ROB 16, RS 8, LSQ 8 (the benchmark machines use 32, 16 and 16). The dashed ALU, and a second CDB, exist only at width 2. A load reads the D-cache once every older store address is known and none overlaps it; a store writes it at retirement. RAT: register alias table; Qj/Qk: tags of pending operands, Vj/Vk: their values; LSQ: load/store queue; CDB: common data bus; ROB: reorder buffer; ARF: architectural register file.*
+
 ### Phase 7: two instructions per cycle
 
 - **Problem.** A core that takes in and finishes one instruction per cycle
@@ -222,9 +236,13 @@ was measured, and what it leaves open. The documents in
 
 ![Three cores on the same machine](docs/img/cores.svg)
 
+*Instructions per cycle (IPC) of three cores on the same memory system (1 KiB caches, 2-way data cache, 2-bit predictor, next-line and stride prefetchers, memory 10 cycles per line), kernels sorted by the 2-wide IPC. The dashed line at 1 is the ceiling of any one-wide core. OoO: out-of-order (Tomasulo with a 32-entry ROB, 16 reservation stations, 16-entry load/store queue); gmean: geometric mean over the 15 kernels (labelled).*
+
 ### Where the machine stands after Phase 7
 
 ![What each step bought](docs/img/speedup.svg)
+
+*Cumulative speedup of each design step over the same five-stage in-order pipeline with no caches and a 10-cycle memory: geometric mean of the cycle counts of the 15 kernels in RTL simulation, every run checked against the golden model. Labels give the cumulative speedup and, in parentheses, the gain of that step alone. L1 I/D: 1 KiB direct-mapped instruction and data caches; 2-way: a 2-way data cache; BP: 64-entry BTB with 2-bit counters; PF: next-line instruction and stride data prefetchers; OoO: out-of-order core with a 32-entry ROB; 2-wide: two instructions per cycle.*
 
 Averages over 15 kernels (geometric means), against the same pipeline with
 a 10-cycle memory and no caches. The memory system is worth more than
@@ -252,6 +270,8 @@ cache.
 
 ![Replacement policy](docs/img/policy_repl.svg)
 
+*Cycles under three replacement policies, normalized to LRU, in a 1 KiB data cache of 8 sets of 4 ways (in-order core, memory 10 cycles per line); below 1.0 is faster than LRU. Only the 4 kernels on which a policy differs from LRU by more than 1.5% are shown; the other 15 are within 1.5% under all four. PLRU: tree pseudo-LRU. lru_fifo was written for LRU, ways_plus_one against it.*
+
 ### Phase 9: a second cache level
 
 - **Problem.** A first-level cache has to be small to answer in one cycle.
@@ -273,6 +293,8 @@ cache.
 
 ![The staircase](docs/img/staircase.svg)
 
+*Average cost of a load as one loop reads a working set of growing size (log scale). In-order core, 1 KiB 4-way L1D, 8 KiB 4-way L2 answering in 4 cycles, memory 50 cycles per line. Dotted lines mark the cache capacities: a load costs 1 cycle while the set fits the L1D, 7 while it fits the L2, and 53 (L1 only), 59 (L2) or 61 (inclusive L2) once it comes from memory.*
+
 ### Phase 10: sweeping the cache's parameters
 
 - **Problem.** Phases 8 and 9 compared a few machines at one chosen size.
@@ -293,15 +315,21 @@ cache.
 
 ![Three results that go against the rule of thumb](docs/img/anomalies.svg)
 
+*Three results against the rule of thumb, as data-cache misses counted by the trace-driven cache model (which matched the RTL's counters in every run where the two were compared); bars from 0, values labelled. (a) ways_plus_one cycles over five lines (4,005 accesses) in a 1 KiB cache: more ways, more misses, until a set holds all five. (b) stride_walk reads one value every 64 bytes, 512 lines in all (7,680 accesses): a 16 KiB cache as large as the data still misses on every access unless fully associative. (c) ways_plus_one in 8 sets of 4 ways under each replacement policy: LRU is the worst choice. DM: direct-mapped; FA: fully associative (LRU); PLRU: tree pseudo-LRU; OPT: Belady's optimal policy.*
+
 ## Gains and limits
 
 Each component on the kernel written to show what it is for:
 
 ![Where each component helped most](docs/img/gains.svg)
 
+*Where each component helped most: speedup of the same machine with the component over without it, each on the kernel (in parentheses) written to show what it is for; the dashed line marks no change. 2-way vs a direct-mapped data cache; victim buffer: 4 entries beside a direct-mapped data cache; BP: 2-bit branch predictor vs none; PF: prefetcher vs none (stride vs next-line: the stride data prefetcher in place of next-line; I-prefetch: next-line prefetching of both caches); OoO: out-of-order vs in-order core; 2-wide vs one-wide out-of-order; LRU vs FIFO and random vs LRU replacement; WT + buffer: a 4-entry write buffer under write-through; no-alloc. + merging: write-back without write-allocate and with a merging buffer, vs write-back with allocation; L2: an 8 KiB second level vs none, memory 50 cycles per line; L2 + victim buffer: a data victim buffer added above that L2.*
+
 The same components on kernels that do not reward them:
 
 ![Where a component did not help](docs/img/no_help.svg)
+
+*Where a component did not help: cycles of the same machine with the component, normalized to without it, each on a kernel (in parentheses) written to show its limit; the dashed line at 1.0 marks no change and longer bars are slower. 2-wide vs one-wide out-of-order; 2-way vs a direct-mapped data cache; OoO: out-of-order vs in-order core; L2: an 8 KiB second level vs none, memory 50 cycles per line; 32-entry ROB: the out-of-order core with a 32-entry instead of a 16-entry ROB; next-line PF: next-line prefetching of both caches vs none; inclusive L2 vs no L2; LRU vs random and FIFO vs LRU replacement; WT, no buffer: write-through without a write buffer vs write-back; PF above L2: next-line and stride prefetchers added to the machine with an L2.*
 
 ## Quick start
 
@@ -348,6 +376,18 @@ python tools/rvsim.py sw/tests/fib.S        # run one program on the golden mode
   not been run against Spike or `riscv-tests`.
 - Interrupts, virtual memory and the multiply/divide extension are out of
   scope.
+
+## How this was built
+
+Everything after the original course project was built with Claude Code as
+an AI coding assistant. I set the direction and the rules: the instruction
+set, the tools, one feature per phase, simulation only, which DDCA lectures
+to follow, and where each component stops. I reviewed and committed every
+step. The assistant wrote much of the RTL, tools, tests and docs within
+those rules. What made that trustworthy is the checking described in
+[Phase 0](#phase-0-a-reference-to-check-against): a golden model that must
+agree on every instruction, 1,000 random programs, and 198 planted bugs that
+all had to be caught.
 
 ## References
 

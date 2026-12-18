@@ -1,13 +1,18 @@
 #!/usr/bin/env python3
 """figures - the charts and diagrams that tell the project's story.
 
-    python tools/figures.py              # write docs/img/*.svg
-    python tools/figures.py --collect    # first refresh docs/data/project.json
-    python tools/figures.py --png FOLDER # also PNG copies of every figure
+    python tools/figures.py                # write docs/img/*.svg
+    python tools/figures.py --collect      # first refresh docs/data/project.json
+    python tools/figures.py --png FOLDER   # also PNG copies of every figure
+    python tools/figures.py --preview DIR  # every figure, sweep charts too, as SVG and
+                                           # PNG in DIR, checked for overlapping text
+
+The sweep charts and docs/SWEEPS.md are written by tools/sweep.py.
 """
 
 import argparse
 import ast
+import html
 import io
 import json
 import math
@@ -23,7 +28,9 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 
 import svgplot  # noqa: E402
-from svgplot import num, text  # noqa: E402
+import sweep    # noqa: E402
+from figstyle import FS_M, FS_S  # noqa: E402
+from svgplot import DOUBLE, FILL, ONE, ONE_LINE, SINGLE, STROKE, S  # noqa: E402
 
 DATA = os.path.join(ROOT, "docs", "data", "project.json")
 SWEEPS = os.path.join(ROOT, "docs", "data", "sweeps.json")
@@ -227,20 +234,160 @@ def geomean(values):
     return math.exp(sum(map(math.log, values)) / len(values))
 
 
-def times(value):
-    return f"{value:.1f}x"
+TIMES = "×"
+# The cumulative steps from the machine without caches to the finished one.
+STEPS = (("nocache", "Base"), ("dm", "+L1 I/D"), ("pf-stride", "+2-way,\nBP, PF"),
+         ("ooo-32", "+OoO"), ("ss", "+2-wide"))
+# Each component on the kernel written to show what it is for: (label,
+# kernel, configuration, the same machine without the component).
+GAINS = (("2-way (conflict)", "conflict", "2way", "dm"),
+         ("Victim buffer (conflict)", "conflict", "dm-vb", "dm"),
+         ("2-bit BP (calls)", "calls", "bp2", "2way"),
+         ("2-bit BP (loop_nest)", "loop_nest", "bp2", "2way"),
+         ("Stride PF (array_sum)", "array_sum", "pf-stride", "bp2"),
+         ("Stride vs next-line (stride_walk)", "stride_walk", "pf-stride", "pf-next"),
+         ("I-prefetch (code_walk)", "code_walk", "pf-next", "bp2"),
+         ("OoO (miss_indep)", "miss_indep", "ooo-32", "pf-stride"),
+         ("2-wide (ilp_chains)", "ilp_chains", "ss", "ooo-32"),
+         ("LRU vs FIFO (lru_fifo)", "lru_fifo", "lru", "fifo"),
+         ("Random vs LRU (ways_plus_one)", "ways_plus_one", "random", "lru"),
+         ("WT + buffer (store_hot)", "store_hot", "wt-buf", "wt"),
+         ("No-alloc. + merging (fill)", "fill", "wb-na-merge", "lru"),
+         ("L2 (ws_walk)", "ws_walk", "h-l2", "h-l1"),
+         ("L2 + victim buffer (incl_victim)", "incl_victim", "h-vb", "h-l2"))
+# ... and on the kernels written to show its limits.
+LIMITS = (("2-wide (code_walk)", "code_walk", "ss", "ooo-32"),
+          ("2-way (sieve)", "sieve", "2way", "dm"),
+          ("OoO (branch_alt)", "branch_alt", "ooo-32", "pf-stride"),
+          ("L2 (stride_walk)", "stride_walk", "h-l2", "h-l1"),
+          ("32-entry ROB (array_sum)", "array_sum", "ooo-32", "ooo"),
+          ("Next-line PF (list_walk)", "list_walk", "pf-next", "bp2"),
+          ("Next-line PF (stride_walk)", "stride_walk", "pf-next", "bp2"),
+          ("Inclusive L2 (incl_victim)", "incl_victim", "h-incl", "h-l1"),
+          ("LRU vs random (ways_plus_one)", "ways_plus_one", "lru", "random"),
+          ("FIFO vs LRU (lru_fifo)", "lru_fifo", "fifo", "lru"),
+          ("WT, no buffer (store_hot)", "store_hot", "wt", "lru"),
+          ("PF above L2 (lru_fifo)", "lru_fifo", "h-pf", "h-l2"),
+          ("PF above L2 (incl_victim)", "incl_victim", "h-pf", "h-l2"))
+DETECTED = (("results", "Wrong result"), ("model", "Cache model only"),
+            ("invariant", "RTL invariant only"), ("blocks", "Block testbench only"))
 
-
-def times_tick(value):
-    return f"{value:.0f}x"
-
-
-def ratio(value):
-    return f"{value:.2f}"
-
-
-def whole(value):
-    return f"{value:,.0f}"
+CAPTIONS = {
+    "speedup.svg":
+        "Cumulative speedup of each design step over the same five-stage in-order pipeline "
+        "with no caches and a 10-cycle memory: geometric mean of the cycle counts of the "
+        "{first} kernels in RTL simulation, every run checked against the golden model. "
+        "Labels give the cumulative speedup and, in parentheses, the gain of that step alone. "
+        "L1 I/D: 1 KiB direct-mapped instruction and data caches; 2-way: a 2-way data cache; "
+        "BP: 64-entry BTB with 2-bit counters; PF: next-line instruction and stride data "
+        "prefetchers; OoO: out-of-order core with a 32-entry ROB; 2-wide: two instructions "
+        "per cycle.",
+    "speedup_kernels.svg":
+        "Per-kernel speedup over the in-order pipeline with no caches and a 10-cycle memory "
+        "after each cumulative design step, kernels sorted by final speedup; RTL simulation. "
+        "gmean: geometric mean over the {first} kernels (labelled). L1 I/D: 1 KiB "
+        "direct-mapped instruction and data caches; 2-way: a 2-way data cache; BP: 2-bit "
+        "branch predictor; PF: next-line instruction and stride data prefetchers; OoO: "
+        "out-of-order core with a 32-entry ROB; 2-wide: two instructions per cycle.",
+    "staircase.svg":
+        "Average cost of a load as one loop reads a working set of growing size (log scale). "
+        "In-order core, 1 KiB 4-way L1D, 8 KiB 4-way L2 answering in 4 cycles, memory 50 "
+        "cycles per line. Dotted lines mark the cache capacities: a load costs {l1} cycle "
+        "while the set fits the L1D, {l2} while it fits the L2, and {mem_l1} (L1 only), "
+        "{mem_l2} (L2) or {mem_incl} (inclusive L2) once it comes from memory.",
+    "branch.svg":
+        "Branch and jump mispredictions per 1,000 retired instructions (MPKI) of the "
+        "in-order core, for the {branchy} kernels with at least 60 MPKI without a predictor. "
+        "None: fetch always predicts not taken, so every taken branch and every jump is "
+        "mispredicted; 1-bit: a 64-entry BTB that repeats the last outcome; 2-bit: the same "
+        "BTB with 2-bit saturating counters. A misprediction costs two cycles. 1 KiB "
+        "caches (2-way data cache), memory 10 cycles per line.",
+    "prefetch.svg":
+        "Cycles with prefetching, normalized to the same in-order machine without "
+        "prefetchers (2-bit predictor, 1 KiB caches, 2-way data cache, memory 10 cycles per "
+        "line); below 1.0 is faster. Kernels that either prefetcher changes by more than 3%. "
+        "Next-line: both caches fetch the next line on a miss; stride: the instruction cache "
+        "keeps next-line and the data cache learns a constant stride per load.",
+    "cores.svg":
+        "Instructions per cycle (IPC) of three cores on the same memory system (1 KiB "
+        "caches, 2-way data cache, 2-bit predictor, next-line and stride prefetchers, memory "
+        "10 cycles per line), kernels sorted by the 2-wide IPC. The dashed line at 1 is the "
+        "ceiling of any one-wide core. OoO: out-of-order (Tomasulo with a 32-entry ROB, "
+        "16 reservation stations, 16-entry load/store queue); gmean: geometric mean over "
+        "the {first} kernels (labelled).",
+    "hierarchy.svg":
+        "Cycles with an 8 KiB 4-way second-level cache (L2) that answers in 4 cycles, "
+        "normalized to the two 1 KiB first-level caches alone, for all {all} kernels "
+        "(sorted by the non-inclusive result); memory 50 cycles per line, in-order core. "
+        "Below the dashed line at 1.0 the L2 helps; above it, it hurts. Inclusive: the L2 "
+        "takes a line back from the first level before evicting it. gmean: geometric mean "
+        "over the {all} kernels (labelled).",
+    "caches.svg":
+        "Data-cache miss rate of a 1 KiB data cache, direct-mapped and 2-way set-associative "
+        "(32 B lines, LRU), for the {busy} kernels with at least 1,000 data accesses; RTL "
+        "counters, in-order core. Rates below 5% are labelled. conflict alternates between "
+        "two arrays that map to the same sets; stride_walk touches 512 lines in turn, far "
+        "more than 1 KiB holds.",
+    "policy_repl.svg":
+        "Cycles under three replacement policies, normalized to LRU, in a 1 KiB data cache "
+        "of 8 sets of 4 ways (in-order core, memory 10 cycles per line); below 1.0 is faster "
+        "than LRU. Only the {differ} kernels on which a policy differs from LRU by more than "
+        "1.5% are shown; the other {same} are within 1.5% under all four. PLRU: tree "
+        "pseudo-LRU. lru_fifo was written for LRU, ways_plus_one against it.",
+    "policy_write.svg":
+        "Cycles under four store policies, normalized to write-back with write-allocate and "
+        "no write buffer, for the {storing} kernels that write-through slows by more than "
+        "10%. 1 KiB data cache of 8 sets of 4 ways, in-order core, memory 10 cycles per "
+        "line. WT: write-through; WB: write-back; buffer: 4-entry write buffer; merging: "
+        "4-entry buffer that merges stores to the same line; no-alloc.: a store miss does "
+        "not fetch the line.",
+    "gains.svg":
+        "Where each component helped most: speedup of the same machine with the component "
+        "over without it, each on the kernel (in parentheses) written to show what it is "
+        "for; the dashed line marks no change. 2-way vs a direct-mapped data cache; victim "
+        "buffer: 4 entries beside a direct-mapped data cache; BP: 2-bit branch predictor vs "
+        "none; PF: prefetcher vs none (stride vs next-line: the stride data prefetcher in "
+        "place of next-line; I-prefetch: next-line prefetching of both caches); OoO: "
+        "out-of-order vs in-order core; 2-wide vs one-wide out-of-order; LRU vs FIFO and "
+        "random vs LRU replacement; WT + buffer: a 4-entry write buffer under write-through; "
+        "no-alloc. + merging: write-back without write-allocate and with a merging buffer, "
+        "vs write-back with allocation; L2: an 8 KiB second level vs none, memory 50 "
+        "cycles per line; L2 + victim buffer: a data victim buffer added above that L2.",
+    "no_help.svg":
+        "Where a component did not help: cycles of the same machine with the component, "
+        "normalized to without it, each on a kernel (in parentheses) written to show its "
+        "limit; the dashed line at 1.0 marks no change and longer bars are slower. 2-wide "
+        "vs one-wide out-of-order; 2-way vs a direct-mapped data cache; OoO: out-of-order "
+        "vs in-order core; L2: an 8 KiB second level vs none, memory 50 cycles per line; "
+        "32-entry ROB: the out-of-order core with a 32-entry instead of a 16-entry ROB; "
+        "next-line PF: next-line prefetching of both caches vs none; inclusive L2 vs no "
+        "L2; LRU vs random and FIFO vs LRU replacement; WT, no buffer: write-through "
+        "without a write buffer vs write-back; PF above L2: next-line and stride "
+        "prefetchers added to the machine with an L2.",
+    "planted_bugs.svg":
+        "Mutation testing: {bugs} bugs planted in the RTL one at a time, all {bugs} caught. "
+        "(a) Planted bugs by the part of the design they break. (b) The first check that "
+        "noticed each: a wrong result (the commit trace or final memory image differs from "
+        "the golden model), or, for the {silent} bugs that change no program's result, "
+        "only the cache model replaying the caches' event logs, only an invariant checked "
+        "inside the RTL, or only a block's own testbench.",
+    "growth.svg":
+        "How the project grew, at the end of each phase that has its own commit: (a) lines "
+        "of RTL, (b) lines of the code that checks it (testbenches, tools and unit tests), "
+        "(c) bugs planted by the mutation check, (d) programs (directed tests and "
+        "benchmark kernels). kLoC: thousands of lines of code, without blank lines, "
+        "comments or docstrings.",
+    "anomalies.svg":
+        "Three results against the rule of thumb, as data-cache misses counted by the "
+        "trace-driven cache model (which matched the RTL's counters in every run where the "
+        "two were compared); bars from 0, values labelled. (a) ways_plus_one cycles over "
+        "five lines (4,005 accesses) in a 1 KiB cache: more ways, more misses, until a set "
+        "holds all five. (b) stride_walk reads one value every 64 bytes, 512 lines in all "
+        "(7,680 accesses): a 16 KiB cache as large as the data still misses on every access "
+        "unless fully associative. (c) ways_plus_one in 8 sets of 4 ways under each "
+        "replacement policy: LRU is the worst choice. DM: direct-mapped; FA: fully "
+        "associative (LRU); PLRU: tree pseudo-LRU; OPT: Belady's optimal policy.",
+}
 
 
 def charts(data):
@@ -249,132 +396,146 @@ def charts(data):
     first, everything = kernels["first"], kernels["all"]
     out = {}
 
-    def cycles(kernel, config):
-        return runs[f"{kernel}@{config}"]["cycles"]
-
     def run(kernel, config):
         return runs[f"{kernel}@{config}"]
+
+    def cycles(kernel, config):
+        return run(kernel, config)["cycles"]
 
     def relative(kernel, config, base):
         return cycles(kernel, config) / cycles(kernel, base)
 
-    # ---- the whole journey ------------------------------------------------
-    steps = (("No caches: memory is 10 cycles away", "nocache"),
-             ("+ instruction and data caches", "dm"),
-             ("+ second cache way, branch predictor, prefetchers", "pf-stride"),
-             ("+ out-of-order execution", "ooo-32"),
-             ("+ two instructions per cycle", "ss"))
-    speed = [geomean(cycles(k, "nocache") / cycles(k, config) for k in first)
-             for _, config in steps]
-    rows = [(steps[0][0], "n", speed[0], "the starting point")]
-    rows += [(label, "s1", speed[i], f"{speed[i] / speed[i - 1]:.2f}x from this step")
-             for i, (label, _) in enumerate(steps) if i]
-    out["speedup.svg"] = svgplot.figure(
-        [svgplot.hbar_panel(rows, width=860, x_fmt=times, tick_fmt=times_tick,
-                            x_title="Times faster than the machine without caches")],
-        title="What each step bought",
-        subtitle=["Speed relative to the same pipeline with a 10-cycle memory and no caches. "
-                  "Geometric mean over 15 kernels,",
-                  "measured in clock cycles in RTL simulation; every run also matched the "
-                  "golden model instruction for instruction."])
+    def short(g, s, v):
+        return [f"{v:.2f}"]
 
-    ordered = sorted(first, key=lambda k: -cycles(k, "nocache") / cycles(k, "ss"))
+    # ---- the whole journey ------------------------------------------------
+    speed = {c: geomean(cycles(k, "nocache") / cycles(k, c) for k in first) for c, _ in STEPS}
+    steps = [speed[c] for c, _ in STEPS]
+
+    def step_labels(g, s, v):
+        return [f"{v:.1f}{TIMES}"] + ([f"({TIMES}{v / steps[g - 1]:.2f})"] if g else [])
+
+    yt = svgplot.ticks(steps[-1] * 1.2, count=3)
+    out["speedup.svg"] = svgplot.figure("Speedup of each design step", SINGLE, [
+        lambda svg, box: svgplot.bars(
+            svg, box, [label for _, label in STEPS],
+            [("", steps, [FILL[c] for c, _ in STEPS])], yt, svgplot.fmt(yt),
+            f"Speedup ({TIMES})", value_labels=step_labels, frac=0.62)], 172)
+
+    per = {k: {c: cycles(k, "nocache") / cycles(k, c) for c, _ in STEPS} for k in first}
+    order = sorted(first, key=lambda k: -per[k]["ss"])
+    gm = len(order)
+    yt = svgplot.ticks(max(per[k]["ss"] for k in first), count=5)
     out["speedup_kernels.svg"] = svgplot.figure(
-        [svgplot.hbar_panel([(k, "s1", cycles(k, "nocache") / cycles(k, "ss")) for k in ordered],
-                            width=760, x_fmt=times, tick_fmt=times_tick, row_height=24,
-                            x_title="Times faster than the machine without caches")],
-        title="All steps together, kernel by kernel",
-        subtitle="The finished machine (caches, predictor, prefetchers, out-of-order, two wide) "
-                 "against the same pipeline without caches.")
+        "Speedup of each step, per kernel", DOUBLE, [
+            lambda svg, box: svgplot.bars(
+                svg, box, order + ["gmean"],
+                [(label, [per[k][c] for k in order] + [speed[c]], FILL[c])
+                 for c, label in STEPS[1:]],
+                yt, svgplot.fmt(yt), f"Speedup ({TIMES})", sep_before=gm, rotate=-35, frac=0.78,
+                weights=[1] * gm + [2.1],
+                value_labels=lambda g, s, v: [f"{v:.1f}"] if g == gm else None)],
+        196, legend_entries=[(label.replace("\n", " "), "bar", FILL[c])
+                             for c, label in STEPS[1:]])
 
     # ---- the staircase -----------------------------------------------------
     stairs = data["bench"]["staircase"]
     sizes = sorted({int(key.split("@")[0]) for key in stairs})
-    names = (("h-l1", "first-level caches only", "s1"),
-             ("h-l2", "with an 8 KiB second-level cache", "s2"),
-             ("h-incl", "the same, inclusive", "s3"))
-    series = [(label, colour, [stairs[f"{size}@{config}"] for size in sizes])
-              for config, label, colour in names]
-    out["staircase.svg"] = svgplot.figure(
-        [svgplot.line_panel(
-            [f"{s} B" if s < 1024 else f"{s // 1024} KiB" for s in sizes], series,
-            width=780, height=340, y_title="Cycles per load", x_title="Working set",
-            y_fmt=lambda v: f"{v:.0f}", end_labels=False)],
-        title="The staircase: what a load costs as the working set grows",
-        subtitle=["One loop reads a working set of each size round and round. A load costs 1 "
-                  "cycle while the set fits the 1 KiB data cache,",
-                  "7 while it fits the 8 KiB second level, and 59 when it has to come from "
-                  "memory, 50 cycles away."],
-        legend=[(label, colour, "line") for _, label, colour in names])
+    levels = (("h-l1", "L1 only"), ("h-l2", "+8 KiB L2"), ("h-incl", "+8 KiB L2, inclusive"))
+    big = sizes[-1]
+    cost = dict(l1=stairs[f"{sizes[0]}@h-l1"], l2=stairs["2048@h-l2"],
+                mem_l1=stairs[f"{big}@h-l1"], mem_l2=stairs[f"{big}@h-l2"],
+                mem_incl=stairs[f"{big}@h-incl"])
+
+    def annotate(svg, g, layer):
+        x_of, y_of, ink = g["x_of"], g["y_of"], S["ann"]
+        if layer == "under":
+            for size, text in ((1024, "L1D size"), (8192, "L2 size")):
+                i = sizes.index(size)
+                x = (x_of(i) + x_of(i + 1)) / 2
+                svg.line(x, g["y0"], x, g["y1"], ink, 0.6, dash="1.5 1.5", nc=True)
+                svg.text(x - 3, g["y0"] + 4 + FS_S * 0.8, text, FS_S, "end", fill=ink)
+            return
+        svg.text(x_of(1), y_of(cost["l1"]) - 5, f"{cost['l1']:g} (L1 hit)", FS_S, "middle",
+                 fill=ink)
+        svg.text((x_of(3) + x_of(4)) / 2, y_of(cost["l2"]) - 5, f"{cost['l2']:g} (L2 hit)",
+                 FS_S, "middle", fill=ink)
+        svg.text(x_of(4), y_of(cost["mem_l1"]) + 10.5, f"{cost['mem_l1']:g}", FS_S, "middle",
+                 fill=ink)
+        svg.text((x_of(len(sizes) - 2) + x_of(len(sizes) - 1)) / 2,
+                 y_of(cost["mem_incl"]) - 5, f"{cost['mem_l2']:g} / {cost['mem_incl']:g}",
+                 FS_S, "middle", fill=ink)
+
+    out["staircase.svg"] = svgplot.figure("Cycles per load against working-set size", SINGLE, [
+        lambda svg, box: svgplot.lines(
+            svg, box, [size_label(s) for s in sizes],
+            [(label, [stairs[f"{s}@{c}"] for s in sizes], STROKE[c]) for c, label in levels],
+            [1, 2, 5, 10, 20, 50, 100], lambda t: f"{t:g}", "Cycles per load",
+            "Working-set size (bytes)", log=True, xpad=14, annotate=annotate,
+            minor=[3, 4, 6, 7, 8, 9, 30, 40, 60, 70, 80, 90])],
+        185, legend_entries=[(label, "line", STROKE[c]) for c, label in levels])
 
     # ---- branch prediction ---------------------------------------------------
-    def wrong(kernel, config):
+    def mpki(kernel, config):
         stats = run(kernel, config)
         return 1000 * (stats["branch_mis"] + stats["jump_mis"]) / stats["instret"]
 
-    branchy = [k for k in first if wrong(k, "2way") >= 60]
-    predictors = (("2way", "no predictor", "n"), ("bp1", "last outcome (1 bit)", "s1"),
-                  ("bp2", "2-bit counters", "s2"))
-    out["branch.svg"] = svgplot.figure(
-        [svgplot.bar_panel(branchy, [(label, colour, [wrong(k, config) for k in branchy])
-                                     for config, label, colour in predictors],
-                           width=860, height=320,
-                           y_title="Wrong guesses per 1,000 instructions", y_fmt=whole)],
-        title="Branch prediction: how often fetch goes the wrong way",
-        subtitle="Each wrong guess costs two cycles. Without a predictor every taken branch and "
-                 "every jump is one. Kernels with the most control flow.",
-        legend=[(label, colour, "box") for _, label, colour in predictors])
+    branchy = [k for k in first if mpki(k, "2way") >= 60]
+    predictors = (("2way", "None"), ("bp1", "1-bit"), ("bp2", "2-bit"))
+    yt = svgplot.ticks(max(mpki(k, "2way") for k in branchy), count=5)
+    out["branch.svg"] = svgplot.figure("Branch mispredictions per kilo-instruction", SINGLE, [
+        lambda svg, box: svgplot.bars(
+            svg, box, branchy,
+            [(label, [mpki(k, c) for k in branchy], FILL[c]) for c, label in predictors],
+            yt, svgplot.fmt(yt), "MPKI", rotate=-35, frac=0.8)],
+        168, legend_entries=[(label, "bar", FILL[c]) for c, label in predictors])
 
     # ---- prefetching -----------------------------------------------------------
-    moved = [k for k in first if abs(relative(k, "pf-next", "bp2") - 1) > 0.03
-             or abs(relative(k, "pf-stride", "bp2") - 1) > 0.03]
-    prefetchers = (("pf-next", "next-line", "s1"), ("pf-stride", "stride (for data)", "s2"))
-    out["prefetch.svg"] = svgplot.figure(
-        [svgplot.bar_panel(moved, [(label, colour, [relative(k, config, "bp2") for k in moved])
-                                   for config, label, colour in prefetchers],
-                           width=900, height=320, y_title="Cycles relative to no prefetching",
-                           y_fmt=ratio, reference=1.0)],
-        title="Prefetching: a gain where the pattern is learnable, a loss where it is not",
-        subtitle="Below 1.00 is faster than the same machine without prefetchers. Kernels that "
-                 "change by more than 3%.",
-        legend=[(label, colour, "box") for _, label, colour in prefetchers])
+    prefetchers = (("pf-next", "Next-line"), ("pf-stride", "Stride"))
+    moved = [k for k in first
+             if any(abs(relative(k, c, "bp2") - 1) > 0.03 for c, _ in prefetchers)]
+    yt = svgplot.ticks(max(relative(k, c, "bp2") for k in moved for c, _ in prefetchers))
+    out["prefetch.svg"] = svgplot.figure("Cycles with prefetching", SINGLE, [
+        lambda svg, box: svgplot.bars(
+            svg, box, moved,
+            [(label, [relative(k, c, "bp2") for k in moved], FILL[c]) for c, label in prefetchers],
+            yt, svgplot.fmt(yt), "Normalized cycles", rotate=-35, frac=0.74, ref=1.0)],
+        168, legend_entries=[(label, "bar", FILL[c]) for c, label in prefetchers])
 
     # ---- the cores ---------------------------------------------------------------
-    cores = (("pf-stride", "in-order", "n"), ("ooo-32", "out-of-order, one wide", "s1"),
-             ("ss", "out-of-order, two wide", "s2"))
+    cores = (("pf-stride", "In-order"), ("ooo-32", "OoO, 1-wide"), ("ss", "OoO, 2-wide"))
 
     def ipc(kernel, config):
         stats = run(kernel, config)
         return stats["instret"] / stats["cycles"]
 
-    half = (len(first) + 1) // 2
-    top = max(ipc(k, "ss") for k in first)
-    out["cores.svg"] = svgplot.figure(
-        [svgplot.bar_panel(part, [(label, colour, [ipc(k, config) for k in part])
-                                  for config, label, colour in cores],
-                           width=900, height=250, y_title="Instructions per cycle",
-                           y_fmt=ratio, y_max=top, reference=1.0)
-         for part in (first[:half], first[half:])],
-        title="Three cores on the same machine: instructions per cycle",
-        subtitle="Same caches, predictor and prefetchers; only the core differs. The line is "
-                 "one instruction per cycle, the ceiling of any core that is one wide.",
-        legend=[(label, colour, "box") for _, label, colour in cores])
+    order = sorted(first, key=lambda k: -ipc(k, "ss"))
+    yt = svgplot.ticks(max(ipc(k, "ss") for k in first))
+    out["cores.svg"] = svgplot.figure("Instructions per cycle of three cores", DOUBLE, [
+        lambda svg, box: svgplot.bars(
+            svg, box, order + ["gmean"],
+            [(label, [ipc(k, c) for k in order] + [geomean(ipc(k, c) for k in first)], FILL[c])
+             for c, label in cores],
+            yt, svgplot.fmt(yt), "IPC", sep_before=gm, rotate=-35, frac=0.78, ref=1.0,
+            weights=[1] * gm + [2.4], value_labels=lambda g, s, v: short(g, s, v) if g == gm
+            else None)],
+        178, legend_entries=[(label, "bar", FILL[c]) for c, label in cores])
 
     # ---- the second level ------------------------------------------------------------
-    levels = (("h-l2", "8 KiB second-level cache", "s1"), ("h-incl", "the same, inclusive", "s2"))
-    half = (len(everything) + 1) // 2
-    top = max(relative(k, config, "h-l1") for k in everything for config, _, _ in levels)
-    out["hierarchy.svg"] = svgplot.figure(
-        [svgplot.bar_panel(part, [(label, colour, [relative(k, config, "h-l1") for k in part])
-                                  for config, label, colour in levels],
-                           width=940, height=250,
-                           y_title="Cycles relative to first-level caches only",
-                           y_fmt=ratio, y_max=top, reference=1.0)
-         for part in (everything[:half], everything[half:])],
-        title="A second cache level in front of a slow memory",
-        subtitle="Memory 50 cycles away. Below 1.00 is faster than the two 1 KiB first-level "
-                 "caches by themselves; above it, the second level made things worse.",
-        legend=[(label, colour, "box") for _, label, colour in levels])
+    l2s = (("h-l2", "+8 KiB L2"), ("h-incl", "+8 KiB L2, inclusive"))
+    order = sorted(everything, key=lambda k: (relative(k, "h-l2", "h-l1"), k))
+    yt = svgplot.ticks(max(relative(k, c, "h-l1") for k in everything for c, _ in l2s))
+    na = len(order)
+    out["hierarchy.svg"] = svgplot.figure("Cycles with a second-level cache", DOUBLE, [
+        lambda svg, box: svgplot.bars(
+            svg, box, order + ["gmean"],
+            [(label, [relative(k, c, "h-l1") for k in order]
+              + [geomean(relative(k, c, "h-l1") for k in everything)], FILL[c])
+             for c, label in l2s],
+            yt, svgplot.fmt(yt), "Normalized cycles", sep_before=na, rotate=-35, frac=0.74,
+            ref=1.0, weights=[1] * na + [2.4],
+            value_labels=lambda g, s, v: short(g, s, v) if g == na else None)],
+        178, legend_entries=[(label, "bar", FILL[c]) for c, label in l2s])
 
     # ---- the first-level data cache ------------------------------------------------------
     def miss_rate(kernel, config):
@@ -382,590 +543,179 @@ def charts(data):
         return 100 * stats["dc_miss"] / stats["dc_access"]
 
     busy = [k for k in first if run(k, "dm")["dc_access"] >= 1000]
-    shapes = (("dm", "direct-mapped", "s1"), ("2way", "two ways", "s2"))
-    out["caches.svg"] = svgplot.figure(
-        [svgplot.bar_panel(busy, [(label, colour, [miss_rate(k, config) for k in busy])
-                                  for config, label, colour in shapes],
-                           width=860, height=300, y_title="Data accesses that miss",
-                           y_fmt=lambda v: f"{v:.0f}%", value_labels=True)],
-        title="The data cache: what a second way can and cannot do",
-        subtitle=["A 1 KiB data cache, direct-mapped and in two ways. conflict alternates "
-                  "between two arrays that map to the same lines:",
-                  "every access misses until both fit in a set. stride_walk walks 512 lines "
-                  "in turn, far more than 1 KiB holds, so no arrangement helps."],
-        legend=[(label, colour, "box") for _, label, colour in shapes])
+    shapes = (("dm", "Direct-mapped"), ("2way", "2-way"))
+    out["caches.svg"] = svgplot.figure("Data-cache miss rate, direct-mapped and 2-way", SINGLE, [
+        lambda svg, box: svgplot.bars(
+            svg, box, busy,
+            [(label, [miss_rate(k, c) for k in busy], FILL[c]) for c, label in shapes],
+            [0, 25, 50, 75, 100], lambda t: f"{t:g}", "Miss rate (%)", rotate=-35, frac=0.72,
+            value_labels=lambda g, s, v: [f"{v:.1f}"] if v < 5 else None, vl_rotate=True)],
+        168, legend_entries=[(label, "bar", FILL[c]) for c, label in shapes])
 
     # ---- cache policies --------------------------------------------------------------------
     policy_kernels = [k for k in everything if f"{k}@lru" in runs]
-    policies = (("fifo", "FIFO", "s2"), ("random", "random", "s3"), ("plru", "pseudo-LRU", "s4"))
+    policies = (("fifo", "FIFO"), ("random", "Random"), ("plru", "PLRU"))
     differ = [k for k in policy_kernels
-              if any(abs(relative(k, config, "lru") - 1) > 0.015 for config, _, _ in policies)]
-    out["policy_repl.svg"] = svgplot.figure(
-        [svgplot.bar_panel(differ, [(label, colour, [relative(k, config, "lru") for k in differ])
-                                    for config, label, colour in policies],
-                           width=760, height=300, y_title="Cycles relative to LRU",
-                           y_fmt=ratio, reference=1.0, value_labels=True)],
-        title="Replacement policy: no policy is best everywhere",
-        subtitle=["Cycles relative to LRU in a 1 KiB data cache of 8 sets x 4 ways; below 1.00 "
-                  "is faster than LRU.",
-                  f"The other {len(policy_kernels) - len(differ)} kernels are within 1.5% "
-                  "under all four policies. lru_fifo was written for LRU, ways_plus_one "
-                  "against it."],
-        legend=[(label, colour, "box") for _, label, colour in policies])
+              if any(abs(relative(k, c, "lru") - 1) > 0.015 for c, _ in policies)]
+    yt = svgplot.ticks(max(relative(k, c, "lru") for k in differ for c, _ in policies) * 1.12)
+    out["policy_repl.svg"] = svgplot.figure("Cycles under each replacement policy", SINGLE, [
+        lambda svg, box: svgplot.bars(
+            svg, box, differ,
+            [(label, [relative(k, c, "lru") for k in differ], FILL[c]) for c, label in policies],
+            yt, svgplot.fmt(yt), "Normalized cycles", frac=0.84, ref=1.0, value_labels=short,
+            vl_rotate=True)],
+        160, legend_entries=[(label, "bar", FILL[c]) for c, label in policies])
 
-    stores = (("wt", "write-through, no buffer", "s1"),
-              ("wt-buf", "write-through, 4-entry write buffer", "s2"),
-              ("wt-merge", "write-through, merging buffer", "s3"),
-              ("wb-na-merge", "write-back, no allocation, merging buffer", "s4"))
+    stores = (("wt", "WT"), ("wt-buf", "WT + buffer"), ("wt-merge", "WT + merging"),
+              ("wb-na-merge", "WB, no-alloc. + merging"))
     storing = [k for k in policy_kernels if relative(k, "wt", "lru") > 1.1]
-    out["policy_write.svg"] = svgplot.figure(
-        [svgplot.bar_panel(storing, [(label, colour, [relative(k, config, "lru")
-                                                      for k in storing])
-                                     for config, label, colour in stores],
-                           width=900, height=300,
-                           y_title="Cycles relative to write-back, allocate, no buffer",
-                           y_fmt=ratio, reference=1.0)],
-        title="Stores: what costs is waiting for memory, not the number of writes",
-        subtitle=["The kernels that write-through slows by more than 10%. A write buffer "
-                  "takes most of the wait away and merging the rest;",
-                  "with merging, not fetching a line that is about to be overwritten takes "
-                  "fill to 0.42."],
-        legend=[(label, colour, "box") for _, label, colour in stores])
+    yt = svgplot.ticks(max(relative(k, c, "lru") for k in storing for c, _ in stores))
+    out["policy_write.svg"] = svgplot.figure("Cycles under each store policy", SINGLE, [
+        lambda svg, box: svgplot.bars(
+            svg, box, storing,
+            [(label, [relative(k, c, "lru") for k in storing], FILL[c]) for c, label in stores],
+            yt, svgplot.fmt(yt), "Normalized cycles", rotate=-35, frac=0.8, ref=1.0)],
+        168, legend_entries=[(label, "bar", FILL[c]) for c, label in stores])
 
-    # ---- where it helped most ------------------------------------------------------------
-    cases = (("Second cache way on conflict", "conflict", "2way", "dm"),
-             ("Victim buffer on conflict (direct-mapped)", "conflict", "dm-vb", "dm"),
-             ("2-bit branch predictor on calls", "calls", "bp2", "2way"),
-             ("2-bit branch predictor on loop_nest", "loop_nest", "bp2", "2way"),
-             ("Stride prefetcher on array_sum", "array_sum", "pf-stride", "bp2"),
-             ("Stride instead of next-line on stride_walk", "stride_walk", "pf-stride",
-              "pf-next"),
-             ("Instruction prefetcher on code_walk", "code_walk", "pf-next", "bp2"),
-             ("Out-of-order core on miss_indep", "miss_indep", "ooo-32", "pf-stride"),
-             ("Two-wide core on ilp_chains", "ilp_chains", "ss", "ooo-32"),
-             ("LRU instead of FIFO on lru_fifo", "lru_fifo", "lru", "fifo"),
-             ("Random instead of LRU on ways_plus_one", "ways_plus_one", "random", "lru"),
-             ("Write buffer under write-through on store_hot", "store_hot", "wt-buf", "wt"),
-             ("No allocation, merging write buffer on fill", "fill", "wb-na-merge", "lru"),
-             ("Second-level cache on ws_walk", "ws_walk", "h-l2", "h-l1"),
-             ("Victim buffer below a second level on incl_victim", "incl_victim", "h-vb",
-              "h-l2"))
-    rows = sorted(((label, "s1", cycles(kernel, base) / cycles(kernel, config))
-                   for label, kernel, config, base in cases), key=lambda row: -row[2])
+    # ---- where it helped most, and where it did not ----------------------------------------
+    rows = sorted(((label, cycles(kernel, base) / cycles(kernel, config), ONE)
+                   for label, kernel, config, base in GAINS), key=lambda row: -row[1])
+    xt = svgplot.ticks(max(row[1] for row in rows))
     out["gains.svg"] = svgplot.figure(
-        [svgplot.hbar_panel(rows, width=860, x_fmt=lambda v: f"{v:.2f}x", tick_fmt=times_tick,
-                            reference=1.0, row_height=26,
-                            x_title="Times faster than the same machine without it "
-                                    "(1x: no change)")],
-        title="Where each component helped most",
-        subtitle=["Each component on the kernel written to show what it is for, against the "
-                  "same machine without that component.",
-                  "The companion chart shows the same components on the kernels written to "
-                  "show their limits."])
-
-    # ---- where it did not help ---------------------------------------------------------
-    cases = (("Two-wide core on code_walk", "code_walk", "ss", "ooo-32"),
-             ("Second cache way on sieve", "sieve", "2way", "dm"),
-             ("Out-of-order core on branch_alt", "branch_alt", "ooo-32", "pf-stride"),
-             ("Second-level cache on stride_walk", "stride_walk", "h-l2", "h-l1"),
-             ("Bigger reorder buffer on array_sum", "array_sum", "ooo-32", "ooo"),
-             ("Next-line prefetcher on list_walk", "list_walk", "pf-next", "bp2"),
-             ("Next-line prefetcher on stride_walk", "stride_walk", "pf-next", "bp2"),
-             ("Inclusive second level (against none) on incl_victim", "incl_victim", "h-incl",
-              "h-l1"),
-             ("LRU instead of random on ways_plus_one", "ways_plus_one", "lru", "random"),
-             ("FIFO instead of LRU on lru_fifo", "lru_fifo", "fifo", "lru"),
-             ("Write-through without a buffer on store_hot", "store_hot", "wt", "lru"),
-             ("Prefetchers above the second level on lru_fifo", "lru_fifo", "h-pf", "h-l2"),
-             ("Prefetchers above the second level on incl_victim", "incl_victim", "h-pf",
-              "h-l2"))
-    rows = sorted(((label, "s2", relative(kernel, config, base))
-                   for label, kernel, config, base in cases), key=lambda row: row[2])
+        "Where each component helped most", SINGLE,
+        [lambda svg, box: svgplot.hbars(svg, box, rows, xt, svgplot.fmt(xt), f"Speedup ({TIMES})",
+                                        value_fmt=lambda v: f"{v:.2f}", ref=1.0)],
+        14 * len(rows) + 30)
+    rows = sorted(((label, relative(kernel, config, base), ONE)
+                   for label, kernel, config, base in LIMITS), key=lambda row: row[1])
+    xt = svgplot.ticks(max(row[1] for row in rows), count=7)
     out["no_help.svg"] = svgplot.figure(
-        [svgplot.hbar_panel(rows, width=860, x_fmt=ratio, reference=1.0, row_height=26,
-                            x_title="Cycles relative to the same machine without it "
-                                    "(1.00: no change; more: slower)")],
-        title="Where a component did not help",
-        subtitle=["Every component was measured on kernels built to show its limit as well as "
-                  "its gain.",
-                  "Each bar is one component on one kernel, against the same machine without "
-                  "that component."])
+        "Where a component did not help", SINGLE,
+        [lambda svg, box: svgplot.hbars(svg, box, rows, xt, svgplot.fmt(xt), "Normalized cycles",
+                                        value_fmt=lambda v: f"{v:.2f}", ref=1.0)],
+        14 * len(rows) + 30)
 
     # ---- verification --------------------------------------------------------------------
     mutation = data["mutation"]
-    seen = mutation["seen"]
-    left = svgplot.hbar_panel([(name, "s1", count) for name, count in BUG_GROUPS], width=520,
-                              title="What was broken", x_fmt=whole, row_height=22,
-                              x_title="Planted bugs")
-    right = svgplot.hbar_panel(
-        [("A wrong result", "s1", seen["results"], "commit trace or memory image"),
-         ("Only the cache model", "s2", seen["model"], "results were right"),
-         ("Only a check inside the RTL", "s3", seen["invariant"], "results were right"),
-         ("Only a block's own testbench", "s4", seen["blocks"], "results were right")],
-        width=520, title="What noticed", x_fmt=whole, row_height=30, x_title="Planted bugs")
+    groups = [(name, count, ONE) for name, count in BUG_GROUPS]
+    found = [(label, mutation["seen"][key], ONE) for key, label in DETECTED]
+    pitch = 13
+    label_w = svgplot.label_width([row[0] for row in groups + found])
+    axis_h = FS_S + FS_M + 7
+
+    def bug_cell(rows):
+        xt = svgplot.ticks(max(count for _, count, _ in rows))
+        return lambda svg, box: svgplot.hbars(svg, box, rows, xt, svgplot.fmt(xt), "Planted bugs",
+                                              value_fmt=str, label_w=label_w)
+
     out["planted_bugs.svg"] = svgplot.figure(
-        [left, right], cols=2,
-        title=f"{mutation['total']} bugs planted in the RTL, {mutation['total']} caught",
-        subtitle=["A script breaks the design in one small way at a time and runs the tests. "
-                  "A bug that no test notices is a gap in the tests.",
-                  f"{mutation['total'] - seen['results']} of them change the result of no "
-                  "program: only a second reference, or a check inside the design, can see "
-                  "those."])
+        "Planted bugs and what caught them", SINGLE, [bug_cell(groups), bug_cell(found)],
+        [pitch * len(groups) + axis_h, pitch * len(found) + axis_h],
+        subs=["(a) Bugs per part of the design", "(b) The check that first noticed each"])
 
     # ---- the project over time ---------------------------------------------------------------
     history = data["history"]
     phases = [entry["phase"] for entry in history]
+    measures = (("kLoC", [e["rtl"] / 1000 for e in history], "(a) RTL"),
+                ("kLoC", [(e["tb"] + e["tools"] + e["tests"]) / 1000 for e in history],
+                 "(b) Checking code"),
+                ("Planted bugs", [e["bugs"] for e in history], "(c) Planted bugs"),
+                ("Programs", [e["directed"] + e["kernels"] for e in history], "(d) Programs"))
 
-    def panel(title, series, legend=False):
-        return svgplot.line_panel(phases, series, width=420, height=200, title=title,
-                                  y_fmt=whole, end_labels=legend, x_title="Phase")
+    def growth_cell(title, values):
+        yt = svgplot.ticks(max(values), count=5)
+        return lambda svg, box: svgplot.lines(svg, box, phases, [("", values, ONE_LINE)], yt,
+                                              svgplot.fmt(yt), title, "Phase", xpad=6)
 
     out["growth.svg"] = svgplot.figure(
-        [panel("The design: lines of RTL", [("RTL", "s1", [e["rtl"] for e in history])]),
-         panel("What checks it: testbenches, tools and unit tests",
-               [("checking", "s2", [e["tb"] + e["tools"] + e["tests"] for e in history])]),
-         panel("Bugs planted to test the tests", [("bugs", "s3", [e["bugs"] for e in history])]),
-         panel("Programs: directed tests and kernels",
-               [("programs", "s4", [e["directed"] + e["kernels"] for e in history])])],
-        cols=2,
-        title="How the project grew",
-        subtitle="Lines of code, without comments, at the end of each phase that has its own "
-                 "commit. The code that checks the design is more than twice its size.")
+        "How the project grew", DOUBLE, [growth_cell(t, v) for t, v, _ in measures], 120,
+        cols=4, subs=[sub for _, _, sub in measures], gap_x=12)
     return out
 
 
-# --------------------------------------------------------------------------
-# Diagrams
-# --------------------------------------------------------------------------
-class Diagram:
-    """A hand-placed drawing of boxes, labelled arrows and notes."""
-
-    def __init__(self, width, height):
-        self.width, self.height, self.parts = width, height, []
-        self.labels = []                    # drawn last, over the arrows
-
-    def box(self, x, y, w, h, title, lines=(), kind="box"):
-        self.parts.append(f'<rect x="{num(x)}" y="{num(y)}" width="{num(w)}" height="{num(h)}" '
-                          f'rx="6" class="{kind}"/>')
-        rows = [title, *lines]
-        top = y + h / 2 - (len(rows) - 1) * 7.5
-        for index, row in enumerate(rows):
-            self.parts.append(text(x + w / 2, top + 15 * index + 4, row, 12 if index == 0 else 11,
-                                   "ink" if index == 0 else "ink2", "middle",
-                                   600 if index == 0 else None))
-
-    def arrow(self, points, label=None, at=None, anchor="middle", kind="wire", head=True):
-        """A line through the points, with an arrowhead at the end."""
-        path = " ".join(f'{"M" if i == 0 else "L"}{num(x)},{num(y)}'
-                        for i, (x, y) in enumerate(points))
-        marker = (f' marker-end="url(#head{"-a" if kind == "bus" else ""})"') if head else ""
-        self.parts.append(f'<path d="{path}" class="{kind}"{marker}/>')
-        if label:
-            if at is None:
-                (x0, y0), (x1, y1) = points[0], points[1]
-                at = ((x0 + x1) / 2, (y0 + y1) / 2 - 6)
-            self.note(at[0], at[1], label, anchor)
-
-    def note(self, x, y, content, anchor="middle", colour="ink2", size=11, weight=None):
-        self.labels.append(text(x, y, content, size, colour, anchor, weight, halo=True))
-
-    def band(self, x, y, w, h, label):
-        """A lightly drawn region with its name at the top left."""
-        self.parts.insert(0, f'<rect x="{num(x)}" y="{num(y)}" width="{num(w)}" '
-                             f'height="{num(h)}" rx="8" class="band"/>')
-        self.parts.insert(1, text(x + 10, y + 16, label, 11, "muted"))
-
-    def panel(self):
-        def marker(name, kind, size):
-            return (f'<marker id="{name}" viewBox="0 0 10 10" refX="9" refY="5" '
-                    f'markerUnits="userSpaceOnUse" markerWidth="{size}" markerHeight="{size}" '
-                    f'orient="auto-start-reverse"><path d="M0,1 L10,5 L0,9 Z" '
-                    f'class="{kind}"/></marker>')
-        defs = "<defs>" + marker("head", "head", 10) + marker("head-a", "head-a", 14) + "</defs>"
-        return svgplot.Panel(self.width, self.height,
-                             defs + "".join(self.parts + self.labels))
-
-
-def pipeline_diagram():
-    d = Diagram(900, 356)
-    stage = {}
-    names = (("IF", "fetch"), ("ID", "decode, read registers"), ("EX", "ALU, decide branches"),
-             ("MEM", "load, store, CSRs, traps"), ("WB", "write register"))
-    for index, (name, does) in enumerate(names):
-        x = 30 + 176 * index
-        stage[name] = x
-        d.box(x, 120, 140, 60, name, [does], "box-a" if name in ("EX", "MEM") else "box")
-        if index:
-            d.arrow([(x - 36, 150), (x, 150)])
-    d.note(stage["WB"] + 70, 202, "commit report:", "middle", "muted")
-    d.note(stage["WB"] + 70, 217, "one line per instruction", "middle", "muted")
-    # Forwarding, above the stages.
-    d.arrow([(stage["MEM"] + 50, 120), (stage["MEM"] + 50, 96), (stage["EX"] + 100, 96),
-             (stage["EX"] + 100, 120)])
-    d.arrow([(stage["WB"] + 50, 120), (stage["WB"] + 50, 80), (stage["EX"] + 70, 80),
-             (stage["EX"] + 70, 120)])
-    d.note(stage["MEM"] + 80, 72, "forward results to EX: no cycles lost", "middle")
-    # Predictor.
-    d.box(stage["IF"], 20, 140, 50, "Branch predictor", ["BTB + 2-bit counters"])
-    d.arrow([(stage["IF"] + 40, 70), (stage["IF"] + 40, 120)], "next pc",
-            at=(stage["IF"] + 48, 100), anchor="start")
-    d.arrow([(stage["EX"] + 30, 120), (stage["EX"] + 30, 45), (stage["IF"] + 140, 45)],
-            "train with what really happened", at=(stage["ID"] + 60, 38))
-    # Redirects, below the stages.
-    d.arrow([(stage["EX"] + 70, 180), (stage["EX"] + 70, 222), (stage["IF"] + 100, 222),
-             (stage["IF"] + 100, 180)],
-            "fetch went the wrong way: redirect, 2 instructions squashed",
-            at=(stage["ID"] + 50, 238))
-    d.arrow([(stage["MEM"] + 40, 180), (stage["MEM"] + 40, 262), (stage["IF"] + 70, 262),
-             (stage["IF"] + 70, 180)],
-            "trap or mret, taken in MEM: 3 instructions squashed",
-            at=(stage["EX"] + 20, 278))
-    # Caches.
-    d.box(stage["IF"] - 10, 300, 120, 44, "Instruction cache", kind="box")
-    d.arrow([(stage["IF"] + 25, 180), (stage["IF"] + 25, 300)], head=True)
-    d.note(stage["IF"] + 118, 326, "miss: IF sends bubbles", "start", "muted")
-    d.box(stage["MEM"] + 60, 300, 120, 44, "Data cache", kind="box")
-    d.arrow([(stage["MEM"] + 110, 180), (stage["MEM"] + 110, 300)])
-    d.note(stage["MEM"] + 188, 326, "miss: every stage holds", "start", "muted")
-    return svgplot.figure(
-        [d.panel()], title="The in-order core: five stages",
-        subtitle="Only MEM and WB change architectural state, and they are the last two "
-                 "stages. Precise exceptions rest on that.")
-
-
-def ooo_diagram():
-    d = Diagram(940, 360)
-    d.band(20, 16, 300, 250, "in program order")
-    d.band(340, 16, 480, 170, "out of order")
-    d.band(340, 206, 580, 136, "in program order again")
-    d.box(40, 100, 110, 60, "Fetch", ["2 per cycle", "predictor"])
-    d.box(180, 100, 120, 60, "Rename", ["register \u2192 tag", "dispatch"], "box-a")
-    d.arrow([(150, 130), (180, 130)])
-    d.box(370, 66, 160, 50, "Reservation stations", ["oldest ready goes first"], "box-a")
-    d.box(370, 126, 160, 50, "Load/store queue", ["loads wait for older stores"], "box-a")
-    d.box(570, 66, 120, 50, "2 ALUs", ["branches decided"])
-    d.box(570, 126, 120, 50, "Data cache", ["1 load per cycle"])
-    d.arrow([(300, 120), (336, 120), (336, 91), (370, 91)])
-    d.arrow([(300, 142), (336, 142), (336, 151), (370, 151)])
-    d.arrow([(530, 91), (570, 91)])
-    d.arrow([(530, 151), (570, 151)])
-    # The common data bus.
-    d.arrow([(690, 91), (720, 91)], head=False)
-    d.arrow([(690, 151), (720, 151)], head=False)
-    d.arrow([(720, 48), (720, 238)], kind="bus")
-    d.note(730, 116, "result + tag", "start")
-    d.note(730, 131, "common", "start", "muted")
-    d.note(730, 146, "data bus", "start", "muted")
-    d.arrow([(720, 48), (450, 48), (450, 66)], "wake up whoever waits for this tag",
-            at=(585, 42))
-    # Reorder buffer and retirement.
-    d.box(370, 238, 400, 56, "Reorder buffer", ["one entry per instruction in flight, "
-                                                "oldest at the head"], "box-a")
-    d.arrow([(240, 160), (240, 266), (370, 266)], "allocate", at=(248, 258), anchor="start")
-    d.box(800, 238, 110, 56, "Retire", ["registers,", "memory, CSRs"])
-    d.arrow([(770, 266), (800, 266)])
-    d.arrow([(855, 294), (855, 322), (95, 322), (95, 160)],
-            "wrong path or trap, found at the head: discard everything younger, refetch",
-            at=(356, 316), anchor="start")
-    return svgplot.figure(
-        [d.panel()], title="The out-of-order core",
-        subtitle="Tomasulo's algorithm with a reorder buffer. Instructions enter and leave in "
-                 "program order; in between each runs when its operands are ready.")
-
-
-def memory_diagram():
-    d = Diagram(940, 356)
-    d.box(20, 70, 110, 190, "Core", ["fetch port", "", "", "", "", "data port"])
-    d.box(190, 70, 190, 70, "Instruction cache", ["1 KiB", "next-line prefetcher"], "box-a")
-    d.box(190, 170, 190, 90, "Data cache", ["1 KiB; 4 replacement policies",
-                                            "write-back or write-through",
-                                            "write buffer, victim buffer"], "box-a")
-    d.arrow([(130, 105), (190, 105)])
-    d.arrow([(130, 215), (190, 215)])
-    d.box(440, 140, 90, 50, "Arbiter", ["one at a time"])
-    d.arrow([(380, 105), (410, 105), (410, 155), (440, 155)])
-    d.arrow([(380, 215), (410, 215), (410, 175), (440, 175)])
-    d.box(590, 120, 150, 90, "Second-level cache", ["8 KiB, shared", "the same module",
-                                                    "inclusive or not"], "box-a")
-    d.arrow([(530, 165), (590, 165)])
-    d.box(800, 120, 120, 90, "Memory", ["64 KiB", "50 cycles", "per line"])
-    d.arrow([(740, 165), (800, 165)])
-    d.arrow([(690, 120), (690, 40), (285, 40), (285, 70)],
-            "if inclusive: takes a line back from above before evicting it", at=(488, 33))
-    d.arrow([(640, 210), (640, 286), (285, 286), (285, 260)])
-    # What a load costs, by where its line is.
-    for x, cost, where in ((285, "1 cycle", "line in the data cache"),
-                           (665, "7 cycles", "line in the second level"),
-                           (860, "59 cycles", "line in memory")):
-        d.note(x, 322, cost, "middle", "ink", 13, 600)
-        d.note(x, 340, where, "middle", "muted")
-    return svgplot.figure(
-        [d.panel()], title="The memory hierarchy, and what a load costs at each level",
-        subtitle="One cache module is used three times. Every choice in it is a parameter, so "
-                 "each can be measured against the others on the same machine.")
-
-
-def verification_diagram(bugs):
-    d = Diagram(940, 392)
-    d.box(20, 110, 150, 96, "A program", ["directed test,", "kernel, or random",
-                                          "(built to hit hazards)"])
-    d.box(240, 50, 200, 70, "Golden model", ["one instruction at a time;", "no pipeline, "
-                                             "no caches"])
-    d.box(240, 196, 200, 86, "The RTL, in simulation", ["3 cores, 30+ machines:", "odd caches, "
-                                                         "random latency,", "garbage predictions"],
-          "box-a")
-    d.arrow([(170, 140), (205, 140), (205, 85), (240, 85)])
-    d.arrow([(170, 176), (205, 176), (205, 239), (240, 239)])
-    checks = (("Commit trace", "every instruction, register", "write and store: identical"),
-              ("Final memory image", "every byte: identical", ""),
-              ("Cache model", "replays each cache's log;", "every decision must agree"),
-              ("Checks inside the RTL", "inclusion, fairness: hold", "in every cycle"))
-    for index, (name, first, second) in enumerate(checks):
-        y = 30 + 84 * index
-        d.box(560, y, 200, 66, name, [line for line in (first, second) if line])
-    for y in (63, 147):
-        d.arrow([(440, 85), (500, 85), (500, y), (560, y)])
-        d.arrow([(440, 220), (520, 220), (520, y + 12), (560, y + 12)])
-    for y in (231, 315):
-        d.arrow([(440, 258), (520, 258), (520, y), (560, y)])
-    d.box(800, 110, 124, 150, "Mutation check", [f"{bugs} bugs planted", "in the RTL,",
-                                                  "one at a time.", "Each must make",
-                                                  "a check fail."])
-    d.arrow([(862, 260), (862, 376), (340, 376), (340, 282)], "plants a bug", at=(600, 370))
-    d.arrow([(760, 185), (800, 185)], "fails?", at=(780, 177))
-    return svgplot.figure(
-        [d.panel()], title="How every run is checked",
-        subtitle="Correctness is defined once, by the golden model. What its trace cannot see "
-                 "(which line a cache evicts, whether two caches agree) gets a second reference.")
-
-
-def system_diagram():
-    d = Diagram(940, 392)
-    d.band(20, 16, 690, 254, "the processor: rtl/")
-    d.band(730, 16, 190, 254, "the testbench: tb/")
-    d.band(290, 284, 420, 92, "written by every run, for the checks")
-    d.box(40, 44, 200, 46, "Branch predictor", ["64-entry BTB, 2-bit counters"])
-    d.box(40, 110, 200, 150, "Core", ["in-order, 5 stages", "or", "out-of-order, 1 or 2 wide",
-                                      "", "RV64I, precise traps"], "box-a")
-    d.arrow([(140, 90), (140, 110)])
-    d.box(310, 96, 170, 56, "Instruction cache", ["next-line prefetcher"])
-    d.box(310, 186, 170, 74, "Data cache", ["prefetcher, write buffer,", "victim buffer"])
-    d.arrow([(240, 124), (310, 124)], "fetch")
-    d.arrow([(240, 223), (310, 223)], "load, store")
-    d.box(540, 140, 150, 76, "Second-level cache", ["optional, shared,", "inclusive or not"])
-    d.arrow([(480, 124), (510, 124), (510, 165), (540, 165)])
-    d.arrow([(480, 223), (510, 223), (510, 191), (540, 191)])
-    d.box(750, 140, 150, 76, "Memory", ["64 KiB,", "10 or 50 cycles per line"])
-    d.arrow([(690, 178), (750, 178)])
-    d.box(310, 312, 170, 54, "Commit trace", ["compared with the", "golden model"])
-    d.box(540, 312, 150, 54, "Cache event logs", ["replayed by the", "cache model"])
-    d.arrow([(140, 260), (140, 339), (310, 339)], "commit report", at=(222, 332))
-    d.arrow([(440, 260), (440, 276), (600, 276), (600, 312)])
-    d.arrow([(640, 216), (640, 312)])
-    return svgplot.figure(
-        [d.panel()], title="The whole machine",
-        subtitle="Either core plugs into the same memory system, and everything in it is a "
-                 "parameter: sizes, ways, policies, buffers, the second level, memory latency.")
-
-
-def cache_diagram():
-    d = Diagram(940, 396)
-    d.note(70, 49, "address", "end", "muted")
-    d.box(80, 28, 260, 34, "tag")
-    d.box(340, 28, 150, 34, "set index")
-    d.box(490, 28, 120, 34, "byte offset")
-    d.box(250, 100, 240, 70, "One set: WAYS lines", ["each: valid, dirty, tag, 32 bytes"],
-          "box-a")
-    d.arrow([(415, 62), (415, 100)], "selects the set", at=(423, 85), anchor="start")
-    d.arrow([(160, 62), (160, 135), (250, 135)], "compare tags", at=(168, 128),
-            anchor="start")
-    d.box(600, 100, 320, 70, "Hit: answered in the same cycle",
-          ["a store marks the line dirty (write-back)", "or also goes to memory (write-through)"])
-    d.arrow([(490, 135), (600, 135)], "match")
-    # A miss, left to right.
-    d.box(30, 220, 180, 70, "Victim buffer", ["has the line? swap: 1 cycle.",
-                                              "It also takes evicted lines"])
-    d.box(255, 220, 200, 70, "Choose a victim", ["an empty way, else by policy:",
-                                                 "LRU, FIFO, random, pseudo-LRU"], "box-a")
-    d.box(500, 220, 180, 70, "Write buffer", ["a dirty line that leaves is",
-                                              "queued, or written back first"])
-    d.box(720, 220, 200, 70, "Fetch the line", ["next level's latency + 2 cycles;",
-                                                "other lines still answer"])
-    d.arrow([(370, 170), (370, 200), (120, 200), (120, 220)], "no match: a miss",
-            at=(245, 194))
-    d.arrow([(210, 255), (255, 255)], "no", at=(232, 248))
-    d.arrow([(455, 255), (500, 255)])
-    d.arrow([(680, 255), (720, 255)])
-    d.arrow([(820, 220), (820, 200), (470, 200), (470, 170)], "install as most recently used",
-            at=(650, 194))
-    d.box(720, 330, 200, 56, "Prefetcher", ["next line or stride:", "lines nobody waits for yet"])
-    d.arrow([(820, 330), (820, 290)])
-    d.note(30, 352, "Every access and eviction is written to an event log,", "start", "muted")
-    d.note(30, 368, "and a model of the policies must agree with each one.", "start", "muted")
-    return svgplot.figure(
-        [d.panel()], title="Inside the cache: what happens to one access",
-        subtitle="One module serves as instruction cache, data cache and second-level cache. "
-                 "Each box in the lower row is a parameter and can be left out.")
-
-
-def predictor_diagram():
-    d = Diagram(940, 356)
-    d.band(20, 16, 900, 216, "at fetch, from the pc alone")
-    d.band(20, 244, 900, 100, "the 2-bit counter of one entry")
-    d.box(40, 68, 50, 34, "pc")
-    d.box(140, 50, 250, 70, "Table: 64 entries", ["indexed by low pc bits; each entry:",
-                                                  "valid | tag | target | 2-bit counter"],
-          "box-a")
-    d.arrow([(90, 85), (140, 85)])
-    d.box(470, 50, 190, 70, "Next pc", ["target, if the tag matches", "and the counter is 2 or 3;",
-                                        "otherwise pc + 4"])
-    d.arrow([(390, 85), (470, 85)])
-    for index, line in enumerate(("A loop branch is taken many times,",
-                                  "then not taken once, at the exit.",
-                                  "That moves the counter from 3 to 2:",
-                                  "the next run starts predicted right.")):
-        d.note(690, 66 + 16 * index, line, "start", "muted")
-    d.box(140, 160, 250, 60, "Train", ["with what really happened, from EX",
-                                       "(out-of-order core: at retirement)"])
-    d.arrow([(265, 160), (265, 120)])
-    for index, line in enumerate(("taken: count up, store the target",
-                                  "not taken: count down",
-                                  "taken and no entry: take one over, counter at 3")):
-        d.note(410, 178 + 16 * index, line, "start")
-    states = ("0: strongly not taken", "1: weakly not taken", "2: weakly taken",
-              "3: strongly taken")
-    for index, name in enumerate(states):
-        x = 56 + 226 * index
-        d.box(x, 272, 150, 50, name, ["predict taken" if index >= 2 else "predict not taken"],
-              "box-a" if index >= 2 else "box")
-        if index:
-            d.arrow([(x - 76, 288), (x, 288)], "taken", at=(x - 38, 282))
-            d.arrow([(x, 306), (x - 76, 306)], "not taken", at=(x - 38, 320))
-    return svgplot.figure(
-        [d.panel()], title="The branch predictor",
-        subtitle="A branch target buffer with a 2-bit counter per entry. A wrong answer costs "
-                 "cycles, never correctness: the core checks every prediction.")
-
-
-def life_diagram():
-    d = Diagram(940, 350)
-    d.band(12, 16, 180, 124, "in program order")
-    d.band(196, 16, 548, 124, "out of order")
-    d.band(748, 16, 180, 124, "in program order")
-    steps = (("1. Dispatch", ["gets the next ROB entry;", "sources: the value,",
-                              "or a tag to wait for"]),
-             ("2. Wait", ["in a reservation station,", "watching the bus", "for its tags"]),
-             ("3. Execute", ["oldest ready goes first;", "result on the bus", "in the same cycle"]),
-             ("4. Complete", ["result stored in", "its ROB entry,", "marked done"]),
-             ("5. Retire", ["at the ROB head:", "register, memory", "or trap"]))
-    for index, (name, lines) in enumerate(steps):
-        x = 20 + 184 * index
-        d.box(x, 44, 164, 86, name, lines, "box-a" if index == 2 else "box")
-        if index:
-            d.arrow([(x - 20, 87), (x, 87)])
-    d.band(12, 160, 916, 176, "one number links a producer to its consumers: the tag is the "
-                              "producer's ROB entry")
-    d.note(30, 202, "Example:  add a0, a1, a2  is in ROB entry 5;  sub a3, a0, a4  comes "
-                    "after it and reads a0.", "start")
-    boxes = ((30, 190, "Rename table", ["a0 is being computed", "by entry 5"], "box",
-              "add is dispatched"),
-             (250, 200, "Reservation station", ["sub: one operand waits", "for tag 5"], "box",
-              "sub is dispatched"),
-             (480, 190, "Common data bus", ["tag 5 + the value"], "box-a", "add executes"),
-             (700, 210, "Reorder buffer", ["entry 5: value, done;", "at the head: a0 written"],
-              "box", "add completes, then retires"))
-    for x, w, name, lines, kind, when in boxes:
-        d.box(x, 238, w, 62, name, lines, kind)
-        d.note(x + w / 2, 230, when, "middle", "muted")
-    d.arrow([(220, 269), (250, 269)])
-    d.arrow([(480, 269), (450, 269)])
-    d.arrow([(670, 269), (700, 269)])
-    d.note(350, 320, "captures the value when the tag on the bus matches its own", "middle")
-    return svgplot.figure(
-        [d.panel()], title="The life of an instruction in the out-of-order core",
-        subtitle="Five steps, and the indirection that makes them work: nothing is ever "
-                 "searched for by register number once an instruction has been renamed.")
-
-
-def pair_diagram():
-    d = Diagram(940, 266)
-    d.note(20, 46, "slot 0", "start", "ink", 12, 600)
-    d.note(20, 62, "the older", "start", "muted")
-    d.note(20, 116, "slot 1", "start", "ink", 12, 600)
-    d.note(20, 132, "width 2 only", "start", "muted")
-    d.note(20, 188, "slot 1 stays", "start", "ink2")
-    d.note(20, 204, "behind when", "start", "ink2")
-    stages = (("Fetch", "the instruction at pc", "pc + 4, same cache access",
-               ["slot 0 is predicted taken,", "or is the last in its line"]),
-              ("Rename, dispatch", "sources from the rename table", "also sees slot 0's write",
-               ["there is no room for two,", "or it is a system instruction"]),
-              ("Execute", "the oldest ready station", "the next oldest; a second bus",
-               ["a load completes this cycle", "and takes the second bus"]),
-              ("Retire", "the head of the reorder buffer", "the entry behind the head",
-               ["it is a store or a system", "instruction, it trapped, or", "the head was "
-                                                                            "mispredicted"]))
-    for index, (name, zero, one, limits) in enumerate(stages):
-        x = 110 + 205 * index
-        d.box(x, 24, 180, 50, name, [zero])
-        d.box(x, 94, 180, 50, name, [one], "box-a")
-        if index:
-            d.arrow([(x - 25, 49), (x, 49)])
-            d.arrow([(x - 25, 119), (x, 119)])
-        for row, line in enumerate(limits):
-            d.note(x + 90, 188 + 16 * row, line, "middle")
-    d.arrow([(405, 74), (405, 94)])
-    d.note(110, 254, "At width 1 the second slot is never used: the same RTL with one "
-                     "parameter changed.", "start", "muted")
-    return svgplot.figure(
-        [d.panel()], title="Two instructions per cycle: what the second slot may do",
-        subtitle="Every stage handles a pair. Almost all of the work in going wide is deciding "
-                 "when the second of a pair has to wait a cycle.")
+def size_label(size):
+    return str(size) if size < 1024 else f"{size // 1024}K"
 
 
 def anomaly_chart(sweeps):
     size, repl = sweeps["model"]["size"], sweeps["model"]["repl"]
+    ways = ((1, "DM"), (2, "2-way"), (4, "4-way"), (8, "8-way"), ("full", "FA"))
+    policies = (("lru", "LRU"), ("fifo", "FIFO"), ("plru", "PLRU"), ("random", "Random"),
+                ("opt", "OPT"))
+    panels = ([(label, size["ways_plus_one"][f"1024-{w}"], FILL[w]) for w, label in ways],
+              [(label, size["stride_walk"][f"16384-{w}"], FILL[w]) for w, label in ways],
+              [(label, repl["ways_plus_one"]["1024"][p], FILL[p]) for p, label in policies])
 
-    def by_ways(kernel, cache):
-        rows = [(f"{ways} way" + ("s" if ways > 1 else ""), "s1", size[kernel][f"{cache}-{ways}"])
-                for ways in (1, 2, 4, 8)]
-        return rows + [("fully associative", "n", size[kernel][f"{cache}-full"])]
+    def cell(index):
+        bars = panels[index]
+        yt = svgplot.ticks(max(v for _, v, _ in bars) * 1.1)
+        return lambda svg, box: svgplot.bars(
+            svg, box, [label for label, _, _ in bars],
+            [("", [v for _, v, _ in bars], [spec for _, _, spec in bars])], yt,
+            svgplot.fmt(yt), "Misses" if index == 0 else None, frac=0.66,
+            value_labels=lambda g, s, v: [f"{v:,}"])
 
-    policies = (("LRU", "s1", "lru"), ("FIFO", "s2", "fifo"), ("pseudo-LRU", "s4", "plru"),
-                ("random", "s3", "random"), ("optimal", "n", "opt"))
-    panels = [svgplot.hbar_panel(by_ways("ways_plus_one", 1024), width=300, x_fmt=whole,
-                                 row_height=26, title="More ways, more misses",
-                                 x_title="ways_plus_one, 1 KiB cache: misses"),
-              svgplot.hbar_panel(by_ways("stride_walk", 16384), width=300, x_fmt=whole,
-                                 row_height=26, title="As large as the data, still missing",
-                                 x_title="stride_walk, 16 KiB cache: misses"),
-              svgplot.hbar_panel([(name, colour, repl["ways_plus_one"]["1024"][key])
-                                  for name, colour, key in policies], width=300, x_fmt=whole,
-                                 row_height=26, title="LRU as the worst choice",
-                                 x_title="ways_plus_one, 8 sets x 4 ways: misses")]
     return svgplot.figure(
-        panels, cols=3, title="Three results that go against the rule of thumb",
-        subtitle=["Misses counted by the cache model, which reproduced the RTL's counters in "
-                  "every run where the two were compared.",
-                  "ways_plus_one uses five lines in turn (4,005 accesses); stride_walk reads "
-                  "one value every 64 bytes, 512 lines in all (7,680 accesses)."])
+        "Three results against the rule of thumb", DOUBLE, [cell(i) for i in range(3)], 140,
+        cols=3, subs=["(a) ways_plus_one, 1 KiB", "(b) stride_walk, 16 KiB",
+                      "(c) ways_plus_one, 1 KiB, 4-way"])
+
+
+def chart_captions(data):
+    """CAPTIONS with the counts that depend on the data filled in."""
+    runs, kernels = data["bench"]["runs"], data["bench"]["kernels"]
+    first, everything = kernels["first"], kernels["all"]
+
+    def run(kernel, config):
+        return runs[f"{kernel}@{config}"]
+
+    def relative(kernel, config, base):
+        return run(kernel, config)["cycles"] / run(kernel, base)["cycles"]
+
+    def mpki(kernel):
+        stats = run(kernel, "2way")
+        return 1000 * (stats["branch_mis"] + stats["jump_mis"]) / stats["instret"]
+
+    stairs = data["bench"]["staircase"]
+    big = max(int(key.split("@")[0]) for key in stairs)
+    policy_kernels = [k for k in everything if f"{k}@lru" in runs]
+    differ = [k for k in policy_kernels if any(abs(relative(k, c, "lru") - 1) > 0.015
+                                               for c in ("fifo", "random", "plru"))]
+    mutation = data["mutation"]
+    fields = dict(
+        first=len(first), all=len(everything), bugs=mutation["total"],
+        silent=mutation["total"] - mutation["seen"]["results"],
+        branchy=sum(mpki(k) >= 60 for k in first),
+        busy=sum(run(k, "dm")["dc_access"] >= 1000 for k in first),
+        differ=len(differ), same=len(policy_kernels) - len(differ),
+        storing=sum(relative(k, "wt", "lru") > 1.1 for k in policy_kernels),
+        l1=f"{stairs['256@h-l1']:g}", l2=f"{stairs['2048@h-l2']:g}",
+        mem_l1=f"{stairs[f'{big}@h-l1']:g}", mem_l2=f"{stairs[f'{big}@h-l2']:g}",
+        mem_incl=f"{stairs[f'{big}@h-incl']:g}")
+    return {name: text.format(**fields) for name, text in CAPTIONS.items()}
 
 
 def diagrams(data):
-    return {"system.svg": system_diagram(), "core_inorder.svg": pipeline_diagram(),
-            "core_ooo.svg": ooo_diagram(), "ooo_life.svg": life_diagram(),
-            "ooo_pair.svg": pair_diagram(), "memory.svg": memory_diagram(),
-            "cache.svg": cache_diagram(), "predictor.svg": predictor_diagram(),
-            "verification.svg": verification_diagram(data["mutation"]["total"])}
+    import diagrams as drawings
+    return drawings.build(data["mutation"]["total"])
+
+
+def captions(data=None, sweeps=None):
+    """{file name: caption} for every figure in docs/img/."""
+    import diagrams as drawings
+    return {**chart_captions(data or load()), **sweep.captions(sweeps or load_sweeps()),
+            **drawings.CAPTIONS}
 
 
 def build(data, sweeps=None):
-    """{file name: SVG text} for every figure."""
+    """{file name: SVG text} for every figure this file writes. The sweep
+    charts are written with docs/SWEEPS.md, by sweep.py."""
     return {**charts(data), "anomalies.svg": anomaly_chart(sweeps or load_sweeps()),
             **diagrams(data)}
 
 
 # --------------------------------------------------------------------------
-# PNG copies
+# PNG copies and the overlap check
 # --------------------------------------------------------------------------
 BROWSERS = (r"C:\Program Files (x86)\Microsoft\Edge\Application\msedge.exe",
             r"C:\Program Files\Microsoft\Edge\Application\msedge.exe",
@@ -984,44 +734,169 @@ def find_browser():
 
 
 def png_copy(browser, svg_path, png_path, scale=2):
-    """Draw one SVG at `scale` times its size, in its light colours."""
+    """Draw one SVG at `scale` times its size, with greyscale text
+    antialiasing (no colour fringes)."""
     with open(svg_path, encoding="utf-8") as handle:
-        width, height = (float(v) for v in re.search(r'viewBox="0 0 ([\d.]+) ([\d.]+)"',
-                                                    handle.read()).groups())
+        box = re.search(r'viewBox="0 0 ([\d.]+) ([\d.]+)"', handle.read())
+    width, height = (float(v) for v in box.groups())
     source = "file:///" + os.path.abspath(svg_path).replace(os.sep, "/")
     page = ('<!doctype html><meta charset="utf-8"><meta name="color-scheme" content="light">'
             "<style>html,body{margin:0;background:#fff}img{display:block}</style>"
             f'<img src="{source}" width="{width}" height="{height}">')
     folder = tempfile.mkdtemp(prefix="figures-png-")
     try:
-        html = os.path.join(folder, "page.html")
-        with open(html, "w", encoding="utf-8") as handle:
+        page_path = os.path.join(folder, "page.html")
+        with open(page_path, "w", encoding="utf-8") as handle:
             handle.write(page)
+        if os.path.exists(png_path):
+            os.remove(png_path)
         subprocess.run([browser, "--headless=new", "--disable-gpu", "--hide-scrollbars",
+                        "--disable-lcd-text", "--force-color-profile=srgb",
                         f"--user-data-dir={os.path.join(folder, 'profile')}",
                         f"--force-device-scale-factor={scale}",
                         f"--window-size={math.ceil(width)},{math.ceil(height)}",
                         f"--screenshot={os.path.abspath(png_path)}",
-                        "file:///" + html.replace(os.sep, "/")],
+                        "file:///" + page_path.replace(os.sep, "/")],
                        capture_output=True, timeout=120)
     finally:
         shutil.rmtree(folder, ignore_errors=True)
     return os.path.exists(png_path)
 
 
-def png_copies(folder):
+def png_copies(browser, svg_folder, png_folder):
+    os.makedirs(png_folder, exist_ok=True)
+    names = sorted(name for name in os.listdir(svg_folder) if name.endswith(".svg"))
+    failed = [name for name in names
+              if not png_copy(browser, os.path.join(svg_folder, name),
+                              os.path.join(png_folder, name[:-4] + ".png"))]
+    print(f"wrote {len(names) - len(failed)} PNG copies to {png_folder}"
+          + (f"; failed: {', '.join(failed)}" if failed else ""))
+    return not failed
+
+
+# Run in a browser over every figure: each text that runs outside its figure,
+# overlaps another text, or is crossed by a line or the edge of a shape.
+# Shapes marked data-nc (gridlines, data lines, markers) may lie under text.
+CHECK_JS = r"""
+function corners(b, m){
+  return [[b.x,b.y],[b.x+b.width,b.y],[b.x+b.width,b.y+b.height],[b.x,b.y+b.height]]
+    .map(([x,y]) => [m.a*x+m.c*y+m.e, m.b*x+m.d*y+m.f]);
+}
+function sat(P, Q){
+  for (const poly of [P,Q]) for (let i=0;i<4;i++){
+    const [x1,y1]=poly[i], [x2,y2]=poly[(i+1)%4]; const nx=y2-y1, ny=x1-x2;
+    let a1=1e9,a2=-1e9,b1=1e9,b2=-1e9;
+    for (const [x,y] of P){const v=nx*x+ny*y; a1=Math.min(a1,v); a2=Math.max(a2,v);}
+    for (const [x,y] of Q){const v=nx*x+ny*y; b1=Math.min(b1,v); b2=Math.max(b2,v);}
+    if (a2<=b1 || b2<=a1) return false;
+  }
+  return true;
+}
+function segs(el){
+  const m = el.getCTM(); const T = ([x,y]) => [m.a*x+m.c*y+m.e, m.b*x+m.d*y+m.f];
+  const t = el.tagName, out=[];
+  const g = a => parseFloat(el.getAttribute(a)||0);
+  if (t==='line') out.push([T([g('x1'),g('y1')]),T([g('x2'),g('y2')])]);
+  else if (t==='rect'){ if (el.getAttribute('stroke')==null) return out;
+    const x=g('x'),y=g('y'),w=g('width'),h=g('height');
+    const p=[[x,y],[x+w,y],[x+w,y+h],[x,y+h]].map(T);
+    for(let i=0;i<4;i++) out.push([p[i],p[(i+1)%4]]); }
+  else if (t==='path'){ const d=el.getAttribute('d'); if (/[AQCaqc]/.test(d)) return out;
+    const tok=d.match(/[MLHVZ]|-?[\d.]+/g); let cur=[0,0], start=[0,0], cmd='M', i=0;
+    while(i<tok.length){ const k=tok[i];
+      if (/[MLHVZ]/.test(k)){ cmd=k; i++; if (k==='Z'){ out.push([T(cur),T(start)]); cur=start;} continue; }
+      let nxt;
+      if (cmd==='M'){ cur=[+tok[i],+tok[i+1]]; start=cur; i+=2; cmd='L'; continue; }
+      if (cmd==='L'){ nxt=[+tok[i],+tok[i+1]]; i+=2; }
+      else if (cmd==='H'){ nxt=[+tok[i],cur[1]]; i+=1; }
+      else if (cmd==='V'){ nxt=[cur[0],+tok[i]]; i+=1; }
+      out.push([T(cur),T(nxt)]); cur=nxt; } }
+  else if (t==='polygon'){ const p=el.getAttribute('points').trim().split(/\s+/).map(s=>s.split(',').map(Number)).map(T);
+    for(let i=0;i<p.length;i++) out.push([p[i],p[(i+1)%p.length]]); }
+  return out;
+}
+function segHitsPoly(s, P){
+  const inside = ([x,y]) => { let sgn=0; for(let i=0;i<4;i++){const [x1,y1]=P[i],[x2,y2]=P[(i+1)%4];
+      const c=(x2-x1)*(y-y1)-(y2-y1)*(x-x1); if (Math.abs(c)<1e-9) continue; const s2=Math.sign(c);
+      if(!sgn) sgn=s2; else if (s2!==sgn) return false;} return true; };
+  if (inside(s[0])||inside(s[1])) return true;
+  const cross=(a,b,c)=> (b[0]-a[0])*(c[1]-a[1])-(b[1]-a[1])*(c[0]-a[0]);
+  for(let i=0;i<4;i++){ const a=P[i], b=P[(i+1)%4];
+    const d1=cross(s[0],s[1],a), d2=cross(s[0],s[1],b), d3=cross(a,b,s[0]), d4=cross(a,b,s[1]);
+    if (((d1>0&&d2<0)||(d1<0&&d2>0)) && ((d3>0&&d4<0)||(d3<0&&d4>0))) return true; }
+  return false;
+}
+const report = [];
+for (const svg of document.querySelectorAll('svg[data-name]')){
+  const name = svg.dataset.name, vb = svg.viewBox.baseVal;
+  const texts = [...svg.querySelectorAll('text')].map(t => {
+    const b = t.getBBox(); const s=1.5; // horizontal clearance; vertical: ink, not line box
+    const bb = {x:b.x-s, y:b.y+b.height*0.18, width:b.width+2*s, height:b.height*0.70};
+    return {el:t, txt:t.textContent, P:corners(bb, t.getCTM()),
+            F:corners({x:b.x, y:b.y+b.height*0.08, width:b.width, height:b.height*0.84}, t.getCTM())};
+  });
+  for (const t of texts){
+    for (const [x,y] of t.F) if (x < -0.5 || y < -0.5 || x > vb.width+0.5 || y > vb.height+0.5){
+      report.push(`${name}: CLIPPED "${t.txt}"`); break; }
+  }
+  for (let i=0;i<texts.length;i++) for (let j=i+1;j<texts.length;j++)
+    if (sat(texts[i].P, texts[j].P)) report.push(`${name}: TEXT/TEXT "${texts[i].txt}" x "${texts[j].txt}"`);
+  const shapes = [...svg.querySelectorAll('line,rect,path,polygon')].filter(e => !e.closest('defs') && !e.hasAttribute('data-nc'));
+  for (const t of texts) for (const e of shapes) for (const s of segs(e))
+    if (segHitsPoly(s, t.P)) { report.push(`${name}: TEXT/LINE "${t.txt}" x <${e.tagName}>`); break; }
+}
+document.getElementById('out').textContent = report.length ? report.join('\n') : 'OK: no overlaps';
+"""
+
+
+def check(browser, svgs):
+    """The overlap and clipping report of {name: SVG text}, from a browser's
+    layout of the text."""
+    body = "".join("<div>" + svg.replace("<svg ", f'<svg data-name="{name}" ', 1) + "</div>"
+                   for name, svg in sorted(svgs.items()))
+    page = (f'<!doctype html><meta charset="utf-8"><body>{body}<pre id="out">pending</pre>'
+            f"<script>{CHECK_JS}</script></body>")
+    folder = tempfile.mkdtemp(prefix="figures-check-")
+    try:
+        path = os.path.join(folder, "check.html")
+        with open(path, "w", encoding="utf-8") as handle:
+            handle.write(page)
+        dom = subprocess.run([browser, "--headless=new", "--disable-gpu",
+                              f"--user-data-dir={os.path.join(folder, 'profile')}",
+                              "--virtual-time-budget=3000", "--dump-dom",
+                              "file:///" + path.replace(os.sep, "/")],
+                             capture_output=True, text=True, encoding="utf-8",
+                             timeout=120).stdout
+    finally:
+        shutil.rmtree(folder, ignore_errors=True)
+    start, end = dom.find('<pre id="out">'), dom.find("</pre>")
+    if start < 0:
+        return "check failed: the browser returned no report"
+    return html.unescape(dom[start + len('<pre id="out">'):end])
+
+
+def preview(folder, data, only=None):
+    """Every figure, the sweep charts included, as SVG and 2x PNG in
+    `folder`, then the overlap check. docs/ is left alone."""
+    sweeps = load_sweeps()
+    figures = {}
+    if only != "diagrams":
+        figures.update({**charts(data), "anomalies.svg": anomaly_chart(sweeps),
+                        **sweep.document(sweeps)[1]})
+    if only != "charts":
+        figures.update(diagrams(data))
+    os.makedirs(folder, exist_ok=True)
+    for name, svg in figures.items():
+        svgplot.save(os.path.join(folder, name), svg)
+    print(f"wrote {len(figures)} figures to {folder}")
     browser = find_browser()
     if not browser:
-        print("--png: neither Microsoft Edge nor Google Chrome was found; no PNG written")
+        print("neither Microsoft Edge nor Google Chrome was found: no PNG, no check")
         return 1
-    os.makedirs(folder, exist_ok=True)
-    names = sorted(name for name in os.listdir(IMG) if name.endswith(".svg"))
-    failed = [name for name in names
-              if not png_copy(browser, os.path.join(IMG, name),
-                              os.path.join(folder, name[:-4] + ".png"))]
-    print(f"wrote {len(names) - len(failed)} PNG copies to {os.path.relpath(folder, ROOT)}"
-          + (f"; failed: {', '.join(failed)}" if failed else ""))
-    return 1 if failed else 0
+    report = check(browser, figures)
+    print(report)
+    written = png_copies(browser, folder, folder)
+    return 0 if written and report.startswith("OK") else 1
 
 
 def main(argv=None):
@@ -1034,14 +909,28 @@ def main(argv=None):
     parser.add_argument("--png", metavar="FOLDER",
                         help="also write a PNG copy of every SVG in docs/img/ to this folder "
                              "(needs Microsoft Edge or Google Chrome)")
+    parser.add_argument("--preview", metavar="FOLDER",
+                        help="instead of docs/img/, write every figure (the sweep charts too) "
+                             "as SVG and PNG to this folder and check it for overlapping or "
+                             "clipped text")
+    parser.add_argument("--only", choices=("charts", "diagrams"),
+                        help="with --preview: only the charts, or only the diagrams")
     args = parser.parse_args(argv)
     data = collect(args.mutation_log) if args.collect else load()
+    if args.preview:
+        return preview(os.path.abspath(args.preview), data, args.only)
     os.makedirs(IMG, exist_ok=True)
     figures = build(data)
     for name, svg in figures.items():
         svgplot.save(os.path.join(IMG, name), svg)
     print(f"wrote {len(figures)} figures to docs/img/")
-    return png_copies(os.path.abspath(args.png)) if args.png else 0
+    if not args.png:
+        return 0
+    browser = find_browser()
+    if not browser:
+        print("--png: neither Microsoft Edge nor Google Chrome was found; no PNG written")
+        return 1
+    return 0 if png_copies(browser, IMG, os.path.abspath(args.png)) else 1
 
 
 if __name__ == "__main__":
