@@ -120,7 +120,7 @@ Design choices made at the start, with the reason for each:
 | --- | --- | --- |
 | Out-of-order style | Tomasulo with a reorder buffer: the rename table points at ROB entries, results live in the ROB until commit, the architectural register file is written at commit. | It is the design DDCA lectures 13-14 develop, and needs no free list or physical register file. |
 | Misprediction recovery | First version flushes when the branch reaches the ROB head; recovery at execute time is an optional follow-up. | Head-of-ROB recovery reuses the exception path, so one mechanism covers both. |
-| Memory disambiguation | Stores write memory at commit. A load waits until all older store addresses are known, then forwards from the store queue or reads the cache. No dependence prediction. | Conservative scheme from lecture 15c; always correct. |
+| Memory disambiguation | Stores write memory at commit. A load waits until all older store addresses are known and none overlaps it (an overlapping store must retire first), then reads the cache. No store-to-load forwarding and no dependence prediction. | Conservative scheme from lecture 15c; always correct. |
 | Width | 2-wide fetch, rename, dispatch and commit. | Smallest width that forces the superscalar problems (intra-group dependencies, partial groups). |
 | Caches | Separate I and D caches with parameterised sets and ways; write-back with dirty bits; LRU. (Built in Phase 3.) | Direct-mapped and set-associative are the same module with a different parameter. |
 | Interrupts, virtual memory, M extension | Out of scope (section 6). | Each is a project of its own. |

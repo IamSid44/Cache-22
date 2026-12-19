@@ -85,8 +85,8 @@ was measured, and what it leaves open. The documents in
 - **Checked by.** A directed program with one check per forwarding, stall
   and discard path, and 1,000 random programs against the golden model.
 - **Result.** Cycles = instructions + 2 per taken branch or jump + 1 per
-  load-use wait. For the `array_sum` kernel that predicts 55,330 cycles
-  and the simulation takes 55,332.
+  load-use wait + 4 to fill the five-stage pipeline. For the `array_sum`
+  kernel that predicts 55,332 cycles, exactly what the simulation takes.
 - **Leaves open.** No error handling, an unrealistically fast memory, and
   two cycles lost on every taken branch.
 - **Details.** [ARCHITECTURE.md, sections 2 and 3](docs/ARCHITECTURE.md#2-the-in-order-pipeline).

@@ -67,9 +67,11 @@ same cycle. It is the starting line for the pipeline itself, and from
 Phase 3 on it is the upper bound that the memory system tries to get back to.
 
 - **The cycle count is fully explained by two effects.** For every kernel,
-  cycles = instructions + 2 x (taken branches and jumps) + load-use stalls,
-  plus a couple of cycles to fill the pipeline. For `array_sum`:
-  46116 + 2 x 4607 + 0 = 55330, against 55332 measured.
+  cycles = instructions + 2 x (taken branches and jumps) + load-use
+  stalls + 4 to fill the five-stage pipeline. For `array_sum`:
+  46116 + 2 x 4606 + 0 + 4 = 55332, exactly as measured. (The redirect
+  counter reads 4607: it also counts the jump after the halting store,
+  which reaches the execute stage but never commits.)
 - **Control flow is the main loss.** Every taken branch and every jump is
   discovered in the execute stage and throws away the two instructions
   fetched behind it. That costs `calls` 48% of its cycles, and `branch_alt`,

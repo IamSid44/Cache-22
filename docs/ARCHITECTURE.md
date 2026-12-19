@@ -304,9 +304,10 @@ Three details are worth knowing.
   The choice therefore depends only on what the cache was asked, not on how
   long memory took, and a model without any notion of time can reproduce it.
 - Pseudo-LRU is the usual cheap stand-in for LRU: `WAYS`-1 bits per set
-  instead of an ordering of all the ways. It protects the line used last
-  but can evict the second most recently used one. For two ways it is LRU
-  exactly. The lecture names other approximations (not-MRU, hierarchical
+  instead of an ordering of all the ways. With four or more ways it never
+  evicts either of the two most recently used lines (the last two uses
+  leave the tree pointing away from both), but its victim is not always
+  the least recently used line. For two ways it is LRU exactly. The lecture names other approximations (not-MRU, hierarchical
   LRU) and notes that most processors do not implement true LRU.
 - A hit and the arrival of a new line can fall into the same set in the
   same cycle, because hits are served while a line is on its way. The new
@@ -606,7 +607,7 @@ from the pc alone.
    pc ---------> | entry = pc bits      tag match?   counter top bit |--> taken?
                  |   [ valid | tag | target | 2-bit counter ] x 64   |--> target
                  +---------------------------------------------------+
-                      ^ train: pc, taken?, target      (from EX)
+                      ^ train: pc, taken?, target      (EX / retirement)
 
    next pc = taken ? target : pc + 4
 ```
@@ -626,7 +627,9 @@ knows the predictor exists, and a prediction can be arbitrarily wrong
 without affecting results; the regression relies on exactly that
 (VERIFICATION.md section 5).
 
-**Training** happens in EX, once per instruction, with what really happened:
+**Training** happens once per instruction, with what really happened: in EX
+in the in-order core, and at retirement in the out-of-order core (so there
+only instructions on the correct path train it).
 
 | Outcome | Entry matches | No matching entry |
 | --- | --- | --- |
