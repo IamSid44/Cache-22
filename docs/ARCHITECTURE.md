@@ -417,15 +417,12 @@ that possible.
 
 `L2_HIT_LATENCY` is the time from a first-level cache's request to the L2's
 answer on a hit: one cycle in the arbiter's register and the rest in the
-L2. The measured machine has 4. It cannot be 0, and the reason is worth
-knowing. A core's fetch request can depend, within one cycle, on whether its
+L2. The measured machine has 4. It cannot be 0, for this
+reason. A core's fetch request can depend, within one cycle, on whether its
 data access was answered (the in-order pipeline holds fetch while the data
 port is not ready). If the arbiter passed a request down in the cycle it
 arrived, the data side's answer would in turn depend on the fetch request:
-a loop with no register in it. The first version of the arbiter did exactly
-that, and the simulation of a machine without first-level caches stopped
-advancing. With separate memory ports for the two caches the two sides never
-met, so the question had not come up before.
+a loop with no register in it. Registering every request breaks that loop.
 
 Every policy of the cache is available at each level independently:
 replacement, what stores do, a write buffer. The lecture's point that

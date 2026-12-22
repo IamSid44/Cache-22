@@ -11,7 +11,7 @@ reading:
 | 3 | [REAL_PROGRAMS.md](REAL_PROGRAMS.md) | What is each component worth on programs written by others, and why? (generated) |
 | 4 | [RESULTS.md](RESULTS.md) | What did each phase measure on the kernels, which isolate one effect each? |
 | 5 | [SWEEPS.md](SWEEPS.md) | What does each cache parameter do across its range? (generated) |
-| 6 | [HISTORY.md](HISTORY.md) | What did each phase build, test and find, and what was planned beyond the last one? |
+| 6 | [HISTORY.md](HISTORY.md) | What did each phase build, test and measure, and what could be built next? |
 
 `img/` holds the charts and diagrams, and `data/` the numbers the charts
 are drawn from. Both are generated:

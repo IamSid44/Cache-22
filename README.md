@@ -16,13 +16,23 @@ own pipeline without caches. Small hand-written kernels, each isolating one
 effect, explain the results. [Real programs](#real-programs) below has the
 summary.
 
+A three-part series introduces the project from the beginning, for readers
+new to processor design:
+[Part 1](https://iamsid44.github.io/blog/cache-22-part-1/) (verification, the
+pipeline, exceptions),
+[Part 2](https://iamsid44.github.io/blog/cache-22-part-2/) (caches, prediction,
+prefetching, out-of-order execution) and
+[Part 3](https://iamsid44.github.io/blog/cache-22-part-3/) (cache design
+choices, measured). To try it or extend it, start at
+[Explore and build on it](#explore-and-build-on-it).
+
 ![The whole machine](docs/img/system.svg)
 
 *The whole machine. Either core connects to the same memory subsystem. Dashed outlines mark blocks that are optional or parameterised: the branch predictor, the prefetchers, the D-cache's write and victim buffers, and the line arbiter and L2, which exist only together; without the L2 each first-level cache has its own port to main memory. Every simulation run writes the commit trace, compared with the golden model, and an event log per cache, replayed by the cache model. Sizes are the defaults: 1 KiB first-level caches, an 8 KiB 4-way L2 and 64 KiB of RAM, at 10 or 50 cycles per 32 B line in the measured machines. BTB: branch target buffer; L2: second-level cache.*
 
-The processor runs in simulation (Icarus Verilog, or optionally Verilator). It was not synthesised,
-so every result is a count of clock cycles and nothing here says anything
-about clock frequency or area.
+The processor runs in simulation (Icarus Verilog, or optionally Verilator).
+It was not synthesised, so every result is a count of clock cycles and
+nothing here says anything about clock frequency or area.
 
 This README goes through the processor in the order it was built. Each
 phase starts from the problem with the machine as it stood, gives the idea
@@ -436,9 +446,40 @@ python tools/regress.py rtl -c dm -k sort   # one configuration, one program
 python tools/regress.py bench               # cycle counts for the kernels
 python tools/regress.py sweep               # sweeps of the cache's parameters
 python tools/real.py --help                 # real programs: what to download and run
-python tools/mutation.py                    # plant bugs and check the tests catch them
+python tools/mutation.py                    # plant bugs and check the tests catch them (see below)
 python tools/rvsim.py sw/tests/fib.S        # run one program on the golden model
 ```
+
+The mutation check takes about four and a half hours and edits the files in
+`rtl/` in place while it runs. Commit your work before starting it, and run
+`python tools/mutation.py --check` if it was interrupted.
+
+## Explore and build on it
+
+The project is open to anyone who wants to look inside, run experiments or
+extend it.
+
+- **Start small.** `python tools/regress.py rtl --core ss -c dm -k sort` builds
+  the two-wide core, runs one program on it and compares every instruction
+  with the golden model.
+- **Change a parameter.** Each machine is one entry in `CONFIGS` in
+  [`tools/regress.py`](tools/regress.py): cache sizes and ways, replacement and
+  write policy, predictor, prefetchers, second level. Add an entry, then run
+  it with `-c`.
+- **Write a program.** Put an assembly file in [`sw/bench/`](sw/bench/) or
+  [`sw/tests/`](sw/tests/); the regression picks it up.
+- **Add a component.** Both cores have the same ports, and every block is a
+  separate module ([`rtl/README.md`](rtl/README.md)). A new design does not
+  need a new definition of correct: its commit trace has to match the golden
+  model's.
+- **Pick up an idea.**
+  [HISTORY.md, section 6](docs/HISTORY.md#6-future-work) has worked-out plans for
+  earlier misprediction recovery, store-to-load forwarding, overlapping
+  misses and several coherent cores.
+
+Questions, corrections and ideas are welcome: open an
+[issue](https://github.com/IamSid44/Cache-22/issues) or write to me on
+[LinkedIn](https://www.linkedin.com/in/siddarth-gottumukkula/).
 
 ## Layout
 
@@ -460,8 +501,8 @@ python tools/rvsim.py sw/tests/fib.S        # run one program on the golden mode
 - [Sweeps](docs/SWEEPS.md): each cache parameter across its range.
 - [Real programs](docs/REAL_PROGRAMS.md): the same machines on Embench, and
   SPEC CPU traces through the cache simulator.
-- [Development history](docs/HISTORY.md): what each phase built and found,
-  and the phases that were planned and not built.
+- [Development history](docs/HISTORY.md): what each phase built and
+  measured, and plans for what could follow.
 
 ## Limits
 
@@ -479,8 +520,8 @@ python tools/rvsim.py sw/tests/fib.S        # run one program on the golden mode
 Everything after the original course project was built with Claude Code as
 an AI coding assistant. I set the direction and the rules: the instruction
 set, the tools, one feature per phase, simulation only, which DDCA lectures
-to follow, and where each component stops. I reviewed and committed every
-step. The assistant wrote much of the RTL, tools, tests and docs within
+to follow, and where each component stops. I reviewed every step. The
+assistant wrote much of the RTL, tools, tests and docs within
 those rules. What made that trustworthy is the checking described in
 [Phase 0](#phase-0-a-reference-to-check-against): a golden model that must
 agree on every instruction, 1,000 random programs, and 198 planted bugs that

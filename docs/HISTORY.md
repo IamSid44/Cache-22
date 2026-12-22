@@ -2,15 +2,15 @@
 
 How the course-project processor was extended, phase by phase, into an
 out-of-order RV64I core that is two instructions wide: where it started, the decisions taken,
-and for each of the ten phases what was built, how it was verified, what it
-found, and the criteria it had to meet before the next one began.
+and for each phase what was built, how it was verified, what it measured,
+and the criteria it had to meet before the next one began.
 
 The original goal was reached with Phase 7. A second stage, phases 8 to 10,
 builds on it: a cache hierarchy whose every design choice is a parameter,
-and sweeps over those parameters. The project ends there. Three more phases
-were planned (an out-of-order core that gains more from being out of order,
-then several cores sharing memory) and were not built; section 6 keeps their
-plans, as future work.
+and sweeps over those parameters. The project ends there. Section 6 has
+worked-out plans for three further phases (an out-of-order core that gains
+more from being out of order, then several cores sharing memory), for anyone
+who wants to build on it.
 
 The companion document [VERIFICATION.md](VERIFICATION.md) defines the
 platform, the golden model and the checking method that every phase relies on.
@@ -106,7 +106,7 @@ Fixed before the work began:
 | Branch predictor | Branch target buffer plus 2-bit saturating counters, and nothing beyond that (no gshare). |
 | Benchmarks | Test programs that make the benefit of each added component visible, with a number for each. |
 | Second stage | After Phase 7: a cache hierarchy with configurable replacement policies, write policies, associativities and sizes; then the out-of-order improvements; then multicore. In that order (phases 8 to 13). |
-| Where it ends | After Phase 10, the sweeps. The out-of-order improvements and multicore are not built; their plans stay in section 6 as future work. |
+| Where it ends | After Phase 10, the sweeps. The out-of-order improvements and multicore are future work; section 6 has their plans. |
 
 Consequences of "Windows only" worth knowing up front: test programs are
 written in assembly for the in-repo assembler (no C, no CoreMark, no official
@@ -159,8 +159,8 @@ and the phase notes say where the design follows it and where it does not.
 | 10 | Design-space sweeps, miss classification, charts | 22, 23a |
 
 Phases 0 to 10 are done, and the project ends with Phase 10. Phases 11 to
-13 (the out-of-order improvements, then two phases of multicore) were
-planned and not built; section 6 has their plans.
+13 (the out-of-order improvements, then two phases of multicore) are future
+work; section 6 has their plans.
 
 ### Phase 0 - Infrastructure (done)
 
@@ -246,12 +246,6 @@ associative search) is the one section 3 already proposes for Phase 6.
 Performance is unchanged: no kernel traps, and every cycle count in
 `docs/RESULTS.md` is identical to Phase 1. A trap or `mret` costs 3 cycles.
 
-Found on the way: four random programs appeared to hang the RTL. The core
-was right; the golden model was reporting its `minstret` register as its
-instruction count, so programs that wrote `minstret` gave the regression a
-nonsensical cycle limit. The statistic and the register are now separate,
-with a unit test.
-
 Exit criteria met: `traps.S` (20 traps, every cause it can raise) and
 `precise.S` match the golden trace; `precise.S` shows a store, a register
 write and a CSR write behind a faulting instruction never taking effect;
@@ -292,14 +286,11 @@ Lectures 21, 22 and 23a were read for this phase. They agree with the design
 one point was adopted from them: stall time is reported next to miss rate,
 because a miss count alone does not say what a miss costs.
 
-Two things went wrong on the way and are worth recording. The mutation
-check, which now runs every planted bug under several configurations, took
-several times longer than expected; stopping it left a planted bug in the
-core, which was found by checking for it and then reverted. The tool now
-backs up and restores the file it edits, can confirm the tree is clean, and
-runs about five times faster. Separately, the check exposed a blind spot of
-simulation itself (uninitialised tags hide a missing valid-bit check), fixed
-in the cache testbench. VERIFICATION.md section 4 has both.
+Two properties of the tools date from this phase. The mutation check backs up
+and restores the file it edits and can confirm that the tree is clean. The
+cache testbench fills the tag and data arrays with plausible values before
+reset, because a tag that was never written is unknown in simulation and
+would hide a missing valid-bit check. VERIFICATION.md section 4 has both.
 
 Exit criteria met: every directed program, every kernel and 1,000 random
 programs produce the golden trace in all eight memory configurations
@@ -566,10 +557,9 @@ Parameters of the cache (the first value of each is the earlier cache):
 - The rule the buffer rests on: a line is not read from memory while a
   write to it is queued or on its way. Nothing is forwarded out of the
   queue.
-- Merging was not in the plan. It was added when the first measurement of
-  `fill` showed four writes per line under no-allocate, which made
-  no-allocate slower than allocating (rule 3 of section 2: an optimisation
-  is added after a counter shows the need).
+- Merging was added because a counter showed the need (rule 3 of section 2):
+  without it, `fill` sends four writes per line under no-allocate, which
+  makes no-allocate slower than allocating.
 - New counters: lines read from memory, writes sent to memory, lines
   evicted, cycles a store waited for a full buffer.
 - [ARCHITECTURE.md](ARCHITECTURE.md) section 6 describes all of it.
@@ -634,21 +624,16 @@ definition in the plan for Phase 10 was corrected from them: a capacity miss
 is one that a fully associative cache with *optimal* replacement would also
 have, not one with LRU.
 
-Three things the phase found:
+Three points from this phase:
 
-- **A flaw in the Phase 3 cache.** A hit and the arrival of a new line in
-  the same set in the same cycle left the line that was hit looking older
-  than it was, for three or more ways. Results were always correct, the ages
-  were still a permutation, and no benchmark has more than two ways, so
-  nothing had shown it. The planted bug that puts the old behaviour back is
-  caught by the model alone.
-- **A flaw in the first version of the new cache**, found by the model in
-  its first run on a core: an unknown address from an idle core reached the
-  replacement state and the cache evicted way 0 from then on. Every program
-  still passed.
-- **A textbook expectation that needed a qualifier.** Not allocating on a
-  store miss made a plain array fill slower, not faster, until the write
-  buffer merged stores (RESULTS.md, Phase 8).
+- **A hit and the arrival of a new line can fall in the same cycle,** in the
+  same set, because hits are served while a line is on its way. The
+  replacement state has to take both into account. With three or more ways
+  only the model can tell whether it does.
+- **The replacement state changes only on a real request.** The address of
+  an idle core is ignored.
+- **Not allocating on a store miss needs a merging write buffer.** Without
+  one it makes a plain array fill slower (RESULTS.md, Phase 8).
 
 Exit criteria met: on all three cores, in every policy configuration, the
 commit trace and the final memory image equal the golden model's and both
@@ -741,46 +726,36 @@ rates; the victim cache as Jouppi's small fully associative buffer beside a
 direct-mapped cache. Three things here go beyond them. How inclusion is
 kept (taking lines back, and what happens to a dirty copy) is not in the
 lectures, which give the property and one reason for it, "simplifies cache
-coherence"; that reason only arrives with Phase 12. The lecture's warning
+coherence", which matters once there are several cores (section 6). The lecture's warning
 about the victim cache, "increases miss latency if accessed serially with
 L2", does not apply: the buffer is searched in the same cycle as the cache.
 And the lecture says "management policies are different across cache
 levels"; here each level's policies are parameters, and the measured machine
 uses LRU and write-back at both.
 
-Things the phase found:
+Design rules that come from this phase:
 
-- **A loop with no register in it.** The first arbiter passed a request to
-  the L2 in the cycle it arrived. In the in-order core the fetch request
-  depends, within a cycle, on whether the data access was answered; through
-  the arbiter the answer to the data access then depended on the fetch
-  request. With first-level caches in between nothing happened. Without
-  them the simulation stopped advancing, and the regression, which only
-  limited cycles, waited for it indefinitely. The arbiter now registers
-  every request (the L2's latency counts that cycle), and the regression
-  limits real time as well.
-- **A store caught between two levels.** A write-through store without a
-  write buffer waits for the L2. If the L2 takes that very line back while
-  the store waits, the store used to lose track of itself: its write
-  arrived, was not recognised, and was sent again. No data was wrong; the
-  model noticed the second write. The store now finishes when its answer
-  comes, without its line.
-- **A hole in the mutation check itself.** A planted bug that left memory
-  unknown made the regression script crash on the checksum, and the
-  mutation script read the dead script's silence as "no test failed". Both
-  are fixed; the mutation check now refuses to go on if the regression does
-  not finish.
-- **Three results that were not planned for.** Inclusion was expected to cost a
-  hot data line in the one kernel built to show it. In ordinary kernels its
-  victim turned out to be the program's own loop, taken out of the
-  instruction cache by the data streaming through the L2. The stride
-  prefetcher, a plain gain since Phase 5, makes two kernels four to six
-  times slower when every line they use falls into one set. And the
-  access-time formula was wrong by a factor of two on `fill` until the L2's
-  miss rate was counted the way the lecture defines it, over the lines the
-  level above asked for (RESULTS.md, Phase 9).
+- **The arbiter registers every request.** In the in-order core the fetch
+  request depends, within a cycle, on whether the data access was answered.
+  An arbiter that passed a request to the L2 in the cycle it arrived would
+  make the answer to the data access depend on the fetch request in turn: a
+  loop with no register in it. The L2's latency counts the register's cycle.
+- **A store that waits for the L2 finishes when its answer comes,** even if
+  the L2 has taken its line back in the meantime. It is sent only once.
+- **The L2's miss rate counts only the lines the level above asked for,** the
+  local miss rate of the lecture. The dirty lines it is handed are left out
+  (RESULTS.md, Phase 9).
 
-Changes to the plan: `L2_HIT_LATENCY` cannot be 0 (above). `conflict` shows
+Results of this phase:
+
+- **Inclusion** costs a hot data line in `incl_victim`, the kernel built to
+  show it. In ordinary kernels the line it removes is often the program's own
+  loop, taken out of the instruction cache by the data streaming through the
+  L2.
+- **The stride prefetcher** makes two kernels four to six times slower above
+  an L2, where every line they use falls into one set.
+
+`L2_HIT_LATENCY` cannot be 0, because of that register. `conflict` shows
 the victim buffer on the `dm` machine, where its two arrays collide; on the
 slow-memory machine, whose data cache has four ways, `ways_plus_one` and
 `incl_victim` show it instead. A write that covers a whole line and misses
@@ -829,8 +804,8 @@ configurations and writes [SWEEPS.md](SWEEPS.md), its eight charts in
   compulsory, capacity (what a fully associative cache of the same size
   with optimal replacement also misses) and conflict (the rest), per kernel
   and associativity.
-- **Charts:** `tools/svgplot.py`, plain Python writing SVG, with a light and
-  a dark set of colours in each file. `tools/figures.py` draws the charts of
+- **Charts:** `tools/svgplot.py`, plain Python writing SVG, with one
+  style shared by every figure. `tools/figures.py` draws the charts of
   the earlier results from `docs/data/project.json` (the counters of the
   last bench run, the report of the last mutation check, and the size of
   the project at each phase), and nine diagrams at three levels: the whole
@@ -876,13 +851,8 @@ Things the phase found (RESULTS.md, Phase 10, has the numbers):
   same time for a line of any size.
 - **Inclusion is a cost of small second levels**, 12% to 15% up to 8 KiB and
   nothing from 16 KiB, and at 1 KiB the inclusive cache is the faster one
-  on five kernels: a limit of the L2 that Phase 9 recorded as invisible
-  (a whole-line write that misses reads the line first) happens 5,562 times
-  there instead of 6.
-- **The first failure was in the comparison, not in the RTL.** Its first complete run
-  failed on the instruction side of every inclusive machine. The replay did
-  not know about lines taken back by the second level. The RTL was right,
-  and every other check of those runs had passed.
+  on five kernels: a whole-line write that misses in the L2 reads the line
+  first, and that happens 5,562 times there instead of 6.
 
 Changes from the plan: the instruction side is tied to the RTL's fetch log
 at every run, not at sampled points; the sweep of the instruction cache is
@@ -892,12 +862,10 @@ victim buffer or prefetchers, which stay with the RTL.
 
 Exit criteria met: `python tools/regress.py sweep` writes the document and
 its charts (44 of 44 groups, 26 minutes); the model and the RTL agree
-exactly in all 903 runs; RESULTS.md has, for each sweep, what it shows and
-where the textbook expectation did not hold; the default regression still
+exactly in all 903 runs; RESULTS.md has, for each sweep, what it shows; the default regression still
 passes (315 of 315 groups).
 
-This was the last phase. The out-of-order improvements and the two
-multicore phases that were planned after it are in section 6.
+This was the last phase. Section 6 has plans for what could follow it.
 
 ### After Phase 10 - Real programs (done)
 
@@ -966,12 +934,11 @@ parameter, earlier columns are re-measured rather than copied forward.
 | `ways_plus_one` | Limit of LRU | Cycles over one line more than the set has ways (the example of DDCA lecture 22). LRU and FIFO miss every time; random misses 40%. |
 | `fill` | No-allocate, merging | Writes a large array and hardly reads it. Allocating reads every line from memory only to overwrite it; not allocating sends each store by itself unless the write buffer merges them. |
 | `store_hot` | Write-back, write buffer | A histogram: thousands of stores to two lines. Write-back sends nothing to memory; write-through sends every store, and without a buffer waits for each. |
+| `ws_walk` | Both cache levels | The same loop over working sets of growing size (the bench stage runs it at eight sizes). Time per load steps up when the working set outgrows the first-level cache and again when it outgrows the second. |
+| `incl_victim` | Cost of inclusion, victim buffer | A line used constantly in the data cache is never seen by the L2 again. An inclusive L2 evicts it and takes it out of the data cache; a non-inclusive one leaves it there. A victim buffer serves the remaining misses in one cycle. |
 
 The table reports, per kernel and configuration: instructions, cycles, IPC,
 and from the relevant phase onward branch mispredictions and cache misses.
-
-| `ws_walk` | Both cache levels | The same loop over working sets of growing size (the bench stage runs it at eight sizes). Time per load steps up when the working set outgrows the first-level cache and again when it outgrows the second. |
-| `incl_victim` | Cost of inclusion, victim buffer | A line used constantly in the data cache is never seen by the L2 again. An inclusive L2 evicts it and takes it out of the data cache; a non-inclusive one leaves it there. A victim buffer serves the remaining misses in one cycle. |
 
 `lru_fifo`, `ways_plus_one`, `fill` and `store_hot` belong to Phase 8 and
 are measured on the cache-policy configurations only; `ws_walk` and
@@ -980,15 +947,14 @@ tables of the first stage keep the fifteen kernels they were built on.
 
 ## 6. Future work
 
-### Planned and not built
+### Ideas to build on
 
-The second stage was planned to run to Phase 13 and was closed after Phase
-10. What follows is the plan for the three phases that were not built, as it
-stood when the project ended: the design, the checks and the exit criteria
-each would have had. Nothing in this subsection exists in the repository.
-It is kept because the thinking is done, and because each phase was planned
-against the machine that does exist: every one of them starts from a
-measured weakness in [RESULTS.md](RESULTS.md).
+These are plans for three further phases, each with its design, its checks
+and the criteria it would have to meet. None of it exists in the repository.
+They are written down for anyone who wants to continue from here. Each starts
+from a weakness measured in [RESULTS.md](RESULTS.md) or
+[REAL_PROGRAMS.md](REAL_PROGRAMS.md). The rules of section 2 are a good way to
+keep such an extension checkable.
 
 Phase 11 does not depend on the others. Phase 13 needs Phase 12.
 

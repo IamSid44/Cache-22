@@ -56,12 +56,12 @@ show.
   over one line too many, LRU misses every time and random 40%.
 - **A second cache level** takes the cycle count to 0.53 with a slow memory
   (0.57 on the kernels). A load costs 1, 7 or 59 cycles depending on which level
-  its data fits in, as the textbook formula says to two decimal places.
+  its data fits in.
 - **Inclusion** costs 2.5% on real programs and 15% on the kernels at the size
   measured, and nothing once the second level is large enough.
-- **Swept across their range,** size and ways behave as the textbook says on
-  the average of the SPEC benchmarks, and not in detail: for some programs
-  more ways mean more misses.
+- **Swept across their range,** larger caches and more ways both miss less
+  on the average of the SPEC benchmarks, and for some programs more ways mean
+  more misses.
 
 The sections below take these one phase at a time, each with the kernel
 built to show the effect and the kernel built to show its limit. The
@@ -559,9 +559,8 @@ prefetchers of `pf-stride`. All 21 kernels run on all five.
 hierarchy as `T1 = t1 + m1 x T2` with `T2 = t2 + m2 x T3`, each miss rate
 counted over what the level above passed down.
 
-- **For loads it is exact.** On the staircase the formula and the
-  measurement agree to two decimal places at every size (1.00, 7.00,
-  59.00). The inputs are the two penalties of this design, 6 cycles for a
+- **For loads it covers everything.** On the staircase a load costs 1.00,
+  7.00 or 59.00 cycles. The inputs are the two penalties of this design, 6 cycles for a
   miss that the L2 serves and 52 more for one that it does not, and the
   hierarchy testbench checks both directly.
 - **For stores it leaves out the write-backs.** The formula counts what an
@@ -573,10 +572,9 @@ counted over what the level above passed down.
   brings every kernel within 0.11 of a cycle, and most within 0.04.
 - **The miss rate has to be the right one.** The L2 is also sent the dirty
   lines of the data cache, which nearly always hit. Counting those requests
-  in its miss rate, as a first version of this table did, makes the L2 look
-  twice as good as it is on `fill` (51% instead of 100%) and the formula
-  correspondingly wrong. The lecture's definition, over "only the
-  references that missed" at the level above, is the one that works.
+  in its miss rate would make the L2 look twice as good as it is on `fill`
+  (51% instead of 100%). The rate used here is therefore the lecture's, over
+  "only the references that missed" at the level above.
 
 **Inclusion.**
 
@@ -674,7 +672,7 @@ Phases 8 and 9 compared a handful of machines. This phase moves each
 parameter across its range, one at a time. The tables and charts are in
 [SWEEPS.md](SWEEPS.md), which one command writes
 (`python tools/regress.py sweep`); this section says, for each sweep, what
-it shows and where the textbook expectation did not hold.
+it shows.
 
 Two engines produce the numbers. Misses come from the cache model replaying
 each kernel's data accesses, which takes milliseconds per configuration and
@@ -827,15 +825,13 @@ count.
   a line by the time the data cache writes it back. The write then misses,
   and this cache reads the line from memory before overwriting all of it:
   5,562 times at 1 KiB in the 21 kernels, against once under inclusion,
-  where the line is by definition still there. Phase 9 listed that read as
-  a limit that did not show, six times in all at 8 KiB. At 1 KiB it
-  decides the comparison.
+  where the line is by definition still there. At 8 KiB it
+  happens six times in all; at 1 KiB it decides the comparison.
 
 **Instruction cache.** Every kernel but one has between 3 and 9 lines of
 code, so the size of the instruction cache only matters to `code_walk`,
 which misses 2,431 times until the cache holds its 82 lines. Fetches down
-mispredicted paths add one or two misses to that. Nothing here was
-unexpected.
+mispredicted paths add one or two misses to that.
 
 Limits of these numbers. The sweeps run on the in-order core only. The
 kernels are small and several were written to provoke one effect, so "all

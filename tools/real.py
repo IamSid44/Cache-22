@@ -981,7 +981,7 @@ since it can work around late data but not around missing instructions.
   one-wide one on every program.
 
 Repairing mispredictions as soon as the branch executes is the first item of
-the unbuilt Phase 11 in [HISTORY.md](HISTORY.md#6-future-work).
+Phase 11 of the ideas to build on in [HISTORY.md](HISTORY.md#6-future-work).
 
 ## Cache size and ways
 """]

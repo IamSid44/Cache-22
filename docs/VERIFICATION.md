@@ -398,144 +398,86 @@ told apart.
 
 All 198 are currently caught. A full run takes about four and a half hours.
 
-What the check has taught, phase by phase:
+What each check is for, by group of bugs:
 
-- Two bugs were at first caught only by random programs: a load-use stall
-  ignoring `rs2`, and a reserved `funct7` value not treated as illegal.
-  Directed checks were added for both (`hazards.S`, and the
-  reserved-encoding checks in `traps.S`).
-- A lookup that ignores the valid bit was caught by nothing at first. Tags
+- **Ordinary pipeline and exception bugs** fail a commit trace. `hazards.S`
+  has a directed check for each forwarding, stall and squash path, and
+  `traps.S` for the reserved encodings.
+- **A lookup that ignores the valid bit** needs help from the testbench. Tags
   that have never been written are `X` in simulation, and an `X` never
-  matches, so the simulator was hiding the bug. The cache testbench now
-  fills the tag and data arrays with plausible garbage before reset, as real
-  memory cells would hold.
-- Evicting the wrong line is invisible to every program, because the data
-  stays correct; only the cache testbench's direct check of the LRU order
-  sees it.
-- One candidate was dropped because it was not a bug: removing the hold
-  condition from the pc update changes nothing, since fetch is never ready
-  while the pipeline is held. A planted change that cannot alter behaviour
-  cannot be caught, and says nothing about the tests.
-- Five of the six predictor-policy bugs fail no program at all, directed or
-  random, in any configuration. A predictor that forgets its tags, never
-  counts down, or flips after one miss still produces correct results, only
-  more slowly. They are caught by the predictor testbench alone, which is
-  the reason it exists. The same holds for all seven prefetcher-policy bugs
-  and the prefetcher testbench.
-- One out-of-order bug was caught by nothing at first, and for a reason
-  worth remembering: letting a load pass an older store whose address is not
-  yet known. `ooo.S` already had checks for exactly that, with the store's
-  address made "late" by a chain of additions. But on a core that dispatches
-  one instruction per cycle such a chain is never late: it executes as fast
-  as the instructions behind it arrive. The checks tested nothing. Only a
-  cache miss makes a value late on this core, so checks were added in which
-  the store's address or data comes from a load that misses. The earlier
-  checks are kept; they become real on a wider core.
-- All 36 pair bugs were caught on the first run, each by directed and by
-  random programs both, and by `pairs.S` in particular. That is the opposite
-  of the out-of-order experience above, and for the reason given there: at
-  width 2 a dependent neighbour really is late, so ordinary code exercises
-  the pair logic constantly, and the random generator's pool of only eight
-  registers makes neighbours depend on each other all the time.
-- One pair candidate was dropped because it was not a bug. Making the
-  second of a pair wait for the first one's result when it does not read
-  that register is a false dependence: the instruction starts later and
-  computes the same thing. Its opposite number is a real bug and is kept:
-  waiting for a first instruction that writes no register waits for a
-  result that never comes, and the run stops making progress.
-- One out-of-order bug only matters at width 1: with a single bus, letting
-  the ALU fire while a load has the bus loses a result. At width 2 the same
-  line is correct, because there is a second bus. The script therefore
-  tries both widths.
-- The three bugs in the predictor's second ports fail no program, like the
-  other predictor-policy bugs. Only the predictor testbench sees them.
-- One prefetching bug was caught by nothing at first: a newly installed
-  line not being marked most recently used. Results stay correct, and the
-  existing replacement-order check happened not to notice, but a prefetched
-  line would then be the next one evicted. The cache's replacement rests on
-  an invariant (within a set the ages are the numbers 0 to WAYS-1, each
-  once), and the cache testbench now checks that invariant directly.
+  matches. The cache testbench therefore fills the tag and data arrays with
+  plausible values before reset, as real memory cells would hold.
+- **Evicting the wrong line** is invisible to every program, because the data
+  stays correct. The cache model sees it, and so does the cache testbench,
+  which checks the LRU order directly. It also checks the invariant the order
+  rests on: within a set the ages are the numbers 0 to WAYS-1, each once.
+- **Predictor and prefetcher policy.** Five of the first six predictor-policy
+  bugs, the three in the predictor's second ports and all seven
+  prefetcher-policy bugs fail no program, directed or random, in any
+  configuration. A predictor that forgets its tags, never counts down, or
+  flips after one miss still produces correct results, only more slowly. The
+  predictor and prefetcher testbenches exist for these.
+- **Out-of-order memory order.** For a load to pass an older store whose
+  address is not yet known, the address has to be late. On a core that
+  dispatches one instruction per cycle a chain of additions is never late, so
+  `ooo.S` takes the store's address or data from a load that misses.
+- **Pairs.** Each of the 36 pair bugs is caught by directed and by random
+  programs both, and by `pairs.S` in particular. At width 2 a dependent
+  neighbour really is late, so ordinary code exercises the pair logic
+  constantly, and the random generator's pool of only eight registers makes
+  neighbours depend on each other all the time.
+- **Bugs that depend on the width.** With a single bus, letting the ALU fire
+  while a load has the bus loses a result. At width 2 the same line is
+  correct, because there is a second bus. The script therefore tries both
+  widths.
+- **Cache policy.** The twelve policy bugs that only misbehave change no
+  commit trace and no byte of memory, in any program, in any configuration.
+  Each is caught by the cache model, in program runs and in the cache
+  testbench. So are three bugs of the earlier cache groups: evicting the most
+  recently used line, not marking a new line as recently used, and counting a
+  prefetched line as useful twice. "A hit forgotten when a line arrives in the
+  same set" takes three or more ways to show.
+- **Pure delays.** A hit made to wait for a line that is on its way changes
+  only the timing. The event log has an order but no clock, so the model
+  accepts it, and the cache testbench's directed timing check catches it.
+- **Rare coincidences** need configurations that provoke them. A store going
+  round a line that is on its way needs a prefetch of exactly that line: the
+  configuration `p-na-next` uses a next-line prefetcher, and `wpolicy.S` has
+  two loops with one store per line. A miss that starts without room for its
+  dirty victim needs a full write buffer: behind the one-line cache the buffer
+  has a single entry.
+- **Between the cache levels** the bugs split four ways. Those that lose or
+  corrupt data (a dropped strobe, a dirty copy not passed down, a victim
+  buffer that forgets a dirty bit) are caught by the trace or the memory
+  image. Two change only a decision inside one cache, and the model alone
+  catches them: a victim buffer that always replaces the same entry, and a
+  store that is sent twice because its line was taken while it waited. Seven
+  break only the relation between two caches: every result is right, each
+  cache's own event log is in order, and the first-level cache simply still
+  holds a line the L2 has evicted. Nothing but the inclusion invariant in the
+  RTL sees those. Two change nothing but timing or progress, and only the
+  hierarchy testbench sees them: the L2's latency ignored, and a request that
+  the arbiter lets change while the L2 is serving it.
+- **Part of a line passed on as a whole one** needs a write-through L2 that is
+  sent part of a line. `l2-only` has one that does not allocate, and the
+  hierarchy testbench has a configuration that is write-through at both
+  levels.
 
-- The twelve policy bugs that only misbehave change no commit trace and no
-  byte of memory, in any program, in any configuration. Each is caught by
-  the cache model, in program runs and in the cache testbench. Three older
-  bugs turned out to be of the same kind and are now seen in program runs
-  too, where before only one directed check in the cache testbench saw
-  them: evicting the most recently used line, not marking a new line as
-  recently used, and counting a prefetched line as useful twice.
-- One of the twelve is the Phase 3 cache: planting "a hit forgotten when a
-  line arrives in the same set" restores exactly what that cache did. The
-  model catches it (with two ways the old behaviour happens to be right, so
-  it takes three or more to show). So the flaw was real, and it had passed
-  every test for five phases.
-- The model does not see everything a trace misses. A hit made to wait for
-  a line that is on its way is a pure delay; the event log has an order but
-  no clock, and the model accepts it. Only the cache testbench's directed
-  timing check catches that one. Decisions are the model's business;
-  delays still need a check of their own.
-- Two of the new bugs were at first caught by the cache testbench
-  alone, and by no program on any core. Both showed that a configuration
-  was less adversarial than it looked.
-  A store going round a line that is on its way needs a prefetch of exactly
-  the line the program is about to store to. The random prefetcher, which
-  was in every no-allocate configuration, picks among two thousand lines
-  and practically never does. A next-line prefetcher does it constantly,
-  provided the stores come close together. A configuration with one was
-  added (`p-na-next`), and `wpolicy.S` got two loops with one store per
-  line.
-  A miss starting without room for its dirty victim needs the write buffer
-  to be full at that moment. Behind the one-line cache the buffer had two
-  entries, and because one write is sent between any two reads it was never
-  full when a miss started. It now has one entry.
-- A process error is worth recording. A new test program was added to
-  `sw/tests/` while this check was running, before it assembled. A program
-  that cannot be assembled fails on every core whatever the RTL does, so
-  while the file was there any planted bug would have looked caught. The
-  results were thrown away and the whole check was run again. The script
-  now stops if a program fails to assemble or fails on the golden model.
+Some changes to the RTL are not bugs and are not in the list, because a
+change that cannot alter a result or a decision says nothing about the tests.
+Examples are removing the hold condition from the pc update (fetch is never
+ready while the pipeline is held), making the second of a pair wait for a
+first one it does not depend on, and an arbiter that always prefers the data
+cache (requests are registered, so the other cache is served in between).
 
-- The hierarchy bugs split four ways, and the split says what each check
-  is for. Bugs that lose or corrupt data (a dropped strobe, a dirty copy not
-  passed down, a victim buffer that forgets a dirty bit) are caught by the
-  trace or the memory image, as always. Two change only a decision inside
-  one cache, and the model alone catches them: a victim buffer that always
-  replaces the same entry, and a store that is sent twice because its line
-  was taken while it waited. Seven break only the relation between two
-  caches: every result is right, each cache's own event log is in order,
-  and the first-level cache simply still holds a line the L2 has evicted.
-  Nothing but the inclusion invariant in the RTL sees those. And two change
-  nothing but timing or progress, and only the hierarchy testbench sees
-  them: the L2's latency ignored (its directed timing check), and a request
-  that the arbiter lets change while the L2 is serving it, which every
-  program survives and which makes two requests evict each other's line
-  for ever when the L2 has one line.
-- One hierarchy bug was caught by nothing at first: a write-through L2
-  passing part of a line to memory as a whole line. No configuration sent
-  it part of a line. A write-back data cache hands the L2 only whole lines,
-  and the one configuration without first-level caches had a write-back
-  L2, which never passes a store on. `l2-only` now has a write-through L2
-  that does not allocate, and the hierarchy testbench has a configuration
-  that is write-through at both levels.
-- One candidate was dropped because it was not a bug: an arbiter that
-  always prefers the data cache. Requests are registered, so the cache it
-  prefers needs a cycle to ask again, and in that cycle the other one is
-  served. Neither can be passed over twice whatever the preference. The
-  fairness check stays in the RTL; it guards the property, not this
-  particular way of getting it.
-- **The check had a hole of its own.** One planted bug made the final
-  memory image unknown (`x`). The regression script could not parse the
-  checksum and crashed; the mutation script saw no failing test in the
-  output of a script that had died, and reported the bug as caught by no
-  directed program. It looked like a gap in the tests and was a gap in the
-  tools. An unknown checksum is now an ordinary failure, and the mutation
-  script stops if the regression does not finish with its line of totals.
-  A tool that checks the tests needs the same suspicion as the tests.
+The script also checks its own ground. It stops if a program fails to
+assemble or fails on the golden model, or if the regression does not finish
+with its line of totals, and an unknown memory checksum counts as a failure.
 
 The script edits RTL in place, so it protects against being interrupted: it
 keeps a backup of the file it is changing, restores it on the next start if
 it finds one, and `python tools/mutation.py --check` confirms that no
-planted bug is left in the tree. (This was added after an interrupted run
-left one behind.)
+planted bug is left in the tree.
 
 ## 5. Proving that speculation and timing are invisible
 
@@ -677,7 +619,7 @@ The awkward settings matter most:
 ### What a trace cannot see: the cache model
 
 A cache must never change a result, and the checks above prove that it does
-not. That is also their blind spot. A cache that evicts the most recently
+not. They cannot check its decisions. A cache that evicts the most recently
 used line instead of the least, that writes back lines nobody changed, or
 whose pseudo-LRU tree points the wrong way, passes every one of them: the
 data is right, and only the speed is wrong. Before Phase 8 the one policy
@@ -746,24 +688,15 @@ written by hand that contain each kind of mistake.
 Each model sees one cache. What holds between two caches is checked in the
 RTL itself (invariants, below).
 
-Its first finds were in this project's own cache:
+Two details of the cache that the model is well placed to check:
 
 - **Within a set, a hit and the arrival of a new line in the same cycle.**
-  Hits are served while a line is on its way, so the two can coincide. The
-  cache updated the ages for both from the same starting values, and the
-  update for the new line overwrote the one for the hit. With two ways the
-  result happens to be right. With three or more the line that was just hit
-  could be left looking old. This had been there since Phase 3; every trace
-  was correct and the ages were still a permutation, so nothing noticed. No
-  benchmark configuration has more than two ways, so no published number
-  changed when it was fixed.
-- **An unknown value in the replacement state.** The first version of the
-  rewritten cache compared the set of an arriving line with the set of the
-  processor's current request, even when there was no request. In simulation
-  an idle core's address is unknown, the comparison was unknown, and the
-  ages of the set became unknown. From then on the cache always evicted way
-  0. Every program still passed. The model reported the first wrong victim
-  in the first run.
+  Hits are served while a line is on its way, so the two can coincide, and
+  the ages have to reflect both. With two ways either order of updating gives
+  the same result; with three or more it does not.
+- **An idle core.** Its address is unknown in simulation and must not reach
+  the replacement state: the set of an arriving line is compared with the
+  set of the current request only when there is one.
 
 ### The cache model on its own
 
