@@ -1,9 +1,16 @@
 # Results
 
-What each component of the processor buys, measured on the benchmark kernels
-in [`sw/bench/`](../sw/bench/). All numbers come from simulation in Icarus
-Verilog and are in clock cycles; nothing here says anything about clock
+What each component of the processor buys, phase by phase, measured on the
+benchmark kernels in [`sw/bench/`](../sw/bench/). All numbers come from
+simulation and are in clock cycles; nothing here says anything about clock
 frequency.
+
+**What a component is worth is measured on real programs, in
+[REAL_PROGRAMS.md](REAL_PROGRAMS.md).** The kernels are written to show one
+effect at a time. That makes them the place to see why something happens, and
+a poor guide to how often it does. Each phase below therefore ends with what
+became of the result on the 19 programs of Embench 1.0 and on the traces of
+49 SPEC CPU benchmarks.
 
 Every run in these tables also passed the commit-trace comparison against
 the golden model, so a number is only reported for a run that computed the
@@ -33,26 +40,28 @@ show.
 *Cumulative speedup of each design step over the same five-stage in-order pipeline with no caches and a 10-cycle memory: geometric mean of the cycle counts of the 15 kernels in RTL simulation, every run checked against the golden model. Labels give the cumulative speedup and, in parentheses, the gain of that step alone. L1 I/D: 1 KiB direct-mapped instruction and data caches; 2-way: a 2-way data cache; BP: 64-entry BTB with 2-bit counters; PF: next-line instruction and stride data prefetchers; OoO: out-of-order core with a 32-entry ROB; 2-wide: two instructions per cycle.*
 
 - **The memory system matters most.** Caches in front of a 10-cycle memory
-  are worth 6.0x. Everything done to the core afterwards is worth 1.28x.
-- **Out-of-order execution alone is worth 3%.** It removes waiting, not
-  work. It is what gives a second instruction per cycle something to do,
-  and the two together reach 1.79 instructions per cycle on independent
-  work and exactly the dependency limit, 1.12, on a serial chain.
-- **A prediction has to be both accurate and timely.** A 2-bit predictor removes
-  nearly every loop misprediction and half of an alternating branch's. A
-  next-line prefetcher can be 99.8% accurate and never on time, and makes a
-  strided walk 46% slower.
-- **No cache policy is best everywhere.** FIFO needs 1.73 times the cycles
-  of LRU on one kernel, and LRU misses every single time on another, where
-  random replacement misses 40%.
-- **A second cache level** takes the cycle count to 0.57 with a slow
-  memory. A load costs 1, 7 or 59 cycles depending on which level its data
-  fits in, as the textbook formula says to two decimal places.
-- **Inclusion** costs 15% at the size measured, most of it by evicting the
-  program's own loop, and nothing once the second level is large enough.
-- **Swept across their range,** the cache's parameters behave as the
-  textbook says on average and not in detail: more ways can mean more
-  misses, and random replacement beats LRU on these kernels at every size.
+  are worth 6.8x on real programs (6.0x on the kernels). Everything done to the
+  core afterwards is worth 1.23x (1.28x).
+- **Out-of-order execution alone does not pay on real programs:** 0.99x, against
+  1.03x on the kernels. It removes waiting, not work, and repairs
+  mispredictions later. It is what gives a second instruction per cycle
+  something to do, and that is worth 1.25x (1.24x).
+- **A prediction has to be both accurate and timely.** The 2-bit predictor
+  removes two thirds of the real programs' mispredictions, and nearly all of a
+  loop's. Next-line prefetching removes two thirds of their instruction
+  misses but a quarter of the waiting. On one kernel it is 99.8% accurate and
+  never on time.
+- **LRU is the best replacement policy on real programs,** on 48 of 49 SPEC
+  benchmarks against random at 1 KiB. No policy is best everywhere: on a loop
+  over one line too many, LRU misses every time and random 40%.
+- **A second cache level** takes the cycle count to 0.53 with a slow memory
+  (0.57 on the kernels). A load costs 1, 7 or 59 cycles depending on which level
+  its data fits in, as the textbook formula says to two decimal places.
+- **Inclusion** costs 2.5% on real programs and 15% on the kernels at the size
+  measured, and nothing once the second level is large enough.
+- **Swept across their range,** size and ways behave as the textbook says on
+  the average of the SPEC benchmarks, and not in detail: for some programs
+  more ways mean more misses.
 
 The sections below take these one phase at a time, each with the kernel
 built to show the effect and the kernel built to show its limit. The
@@ -90,6 +99,11 @@ Phase 3 on it is the upper bound that the memory system tries to get back to.
   will make every number in this table worse before caches and prefetching
   win it back; that slower machine, not this one, is the honest baseline for
   the memory results.
+
+**On real programs.** The same formula gives the cycle count of all 19
+programs exactly. They run at 0.60 to 0.98 instructions per cycle, and taken
+branches and jumps cost 22% of the cycles
+([details](REAL_PROGRAMS.md#without-a-slow-memory)).
 
 ### Phase 2: precise exceptions
 
@@ -150,6 +164,11 @@ cache at 1 KiB but makes it 2-way set-associative.
   predictable; `miss_indep` is waiting for an out-of-order core (Phase 6) to
   do its independent work during the miss.
 
+**On real programs.** The caches are worth 6.77x and a second way 1.02x. Unlike
+the kernels, these programs do not fit in the instruction cache: 3.6% of their
+fetches still miss. Of data accesses, 7.8% miss with one way and 6.5% with two
+([details](REAL_PROGRAMS.md#caches)).
+
 ### Phase 4: branch prediction
 
 `bp1` and `bp2` are the `2way` machine with a 64-entry branch target buffer
@@ -192,6 +211,12 @@ two cycles.
 - **Memory-bound kernels hardly move.** `array_sum` loses nearly all of its
   mispredictions and gains only from 0.40 to 0.43, because its time goes to
   cache misses. That is Phase 5's problem.
+
+**On real programs.** The 2-bit predictor is worth 1.14x and takes
+mispredictions from 155 to 54 per 1,000 instructions. Half of the branches
+still mispredicted are in software multiplication and division, and most of the
+jumps have lost their place in the 64-entry table
+([details](REAL_PROGRAMS.md#branch-prediction)).
 
 ### Phase 5: prefetching
 
@@ -248,6 +273,11 @@ for data, which asks four strides ahead.
   while a miss is outstanding (`miss_indep`, `list_walk`), and execute more
   than one instruction per cycle (`ilp_chains`). Those are Phases 6 and 7.
 
+**On real programs.** The prefetchers are worth 1.05x, mostly by fetching
+instructions. Lateness, which `array_sum` isolates, is the rule there:
+instruction misses fall to 0.34 and the waiting only to 0.76
+([details](REAL_PROGRAMS.md#prefetching)).
+
 ### Phase 6: out-of-order execution
 
 `ooo` is the out-of-order core with a 16-entry reorder buffer on exactly the
@@ -287,6 +317,11 @@ load/store queue.
   runs at exactly the same speed as `dep_chain`, which has one. The core can
   find the parallelism but has only one ALU, one bus and one-wide dispatch
   and retirement to use it with. That is Phase 7.
+
+**On real programs.** `ooo-32` is slower than the pipeline on 15 of 19, 0.99x on
+average. The price of a misprediction that `branch_alt` shows is paid
+everywhere, and only 7% of the cycles are waits for data that it could hide
+([details](REAL_PROGRAMS.md#why-one-wide-out-of-order-loses)).
 
 ### Phase 7: two instructions per cycle
 
@@ -364,6 +399,10 @@ this one looks past it for work that is ready. The two together are worth
 ![All steps together, kernel by kernel](img/speedup_kernels.svg)
 
 *Per-kernel speedup over the in-order pipeline with no caches and a 10-cycle memory after each cumulative design step, kernels sorted by final speedup; RTL simulation. gmean: geometric mean over the 15 kernels (labelled). L1 I/D: 1 KiB direct-mapped instruction and data caches; 2-way: a 2-way data cache; BP: 2-bit branch predictor; PF: next-line instruction and stride data prefetchers; OoO: out-of-order core with a 32-entry ROB; 2-wide: two instructions per cycle.*
+
+**On real programs.** Two wide is worth 1.25x over one wide, and no program
+loses. The finished machine is 10.16x faster than `nocache`, against 11.80x on
+the kernels ([details](REAL_PROGRAMS.md#what-each-step-buys)).
 
 ### Phase 8: cache policies
 
@@ -463,6 +502,13 @@ Two limits of these numbers. The write buffer is never read from: a load of
 a line with a queued write waits for memory to have it, where a real design
 would forward. And memory here accepts a write of one byte as readily as a
 write of a whole line, so the cost of write-through is the waiting alone.
+
+**On real programs.** LRU misses least on the SPEC traces, random 12% more at
+1 KiB; `ways_plus_one` is the exception and not the rule. In cycles the policy
+changes under 1%, because the Embench programs wait so little for data.
+Write-through without a buffer takes 1.25 times the cycles of write-back,
+with one 1.10 and with merging 1.00
+([details](REAL_PROGRAMS.md#replacement-policy)).
 
 ### Phase 9: a second cache level
 
@@ -615,6 +661,12 @@ write of a whole line that misses in the L2 reads the line from memory
 before overwriting it; that happened six times in all 21 kernels together,
 so it does not show. And the memory here takes the same 50 cycles for every
 line, whether the previous request was for its neighbour or not.
+
+**On real programs.** The second level is worth more, 0.53, because it also holds
+their code: 69% of the misses it answers are for instructions. Inclusion costs
+2.5%, and the lines it takes back are mostly busy data rather than code.
+Prefetchers above the L2 help, 0.50, and the largest loss is 16%, far from
+what `lru_fifo` and `incl_victim` lose ([details](REAL_PROGRAMS.md#second-level)).
 
 ### Phase 10: the cache's parameters, swept
 
@@ -790,6 +842,12 @@ kernels are small and several were written to provoke one effect, so "all
 together" is a sum over this set of programs, not an estimate for any
 other. Memory takes the same time for a line of any size. And the model's
 misses are for a cache without prefetchers or a victim buffer.
+
+**On real programs.** Over the SPEC traces, from 1 to 64 KiB, larger caches and
+more ways both miss less on average, and LRU beats random at every size
+([details](REAL_PROGRAMS.md#cache-size-and-ways)). The exceptions above do
+occur: two to five of the 49 benchmarks, depending on the size, miss at least
+1% more with four ways than with two.
 
 ### Where each component helped most
 

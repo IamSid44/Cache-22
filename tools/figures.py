@@ -7,7 +7,8 @@
     python tools/figures.py --preview DIR  # every figure, sweep charts too, as SVG and
                                            # PNG in DIR, checked for overlapping text
 
-The sweep charts and docs/SWEEPS.md are written by tools/sweep.py.
+The sweep charts and docs/SWEEPS.md are written by tools/sweep.py, the charts
+of docs/REAL_PROGRAMS.md (real_*.svg) by tools/real.py.
 """
 
 import argparse
@@ -27,6 +28,7 @@ import tokenize
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 sys.path.insert(0, os.path.join(ROOT, "tools"))
 
+import real     # noqa: E402
 import svgplot  # noqa: E402
 import sweep    # noqa: E402
 from figstyle import FS_M, FS_S  # noqa: E402
@@ -704,7 +706,7 @@ def captions(data=None, sweeps=None):
     """{file name: caption} for every figure in docs/img/."""
     import diagrams as drawings
     return {**chart_captions(data or load()), **sweep.captions(sweeps or load_sweeps()),
-            **drawings.CAPTIONS}
+            **real.captions(), **drawings.CAPTIONS}
 
 
 def build(data, sweeps=None):
@@ -882,7 +884,7 @@ def preview(folder, data, only=None):
     figures = {}
     if only != "diagrams":
         figures.update({**charts(data), "anomalies.svg": anomaly_chart(sweeps),
-                        **sweep.document(sweeps)[1]})
+                        **sweep.document(sweeps)[1], **real.charts(real.load())})
     if only != "charts":
         figures.update(diagrams(data))
     os.makedirs(folder, exist_ok=True)

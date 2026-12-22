@@ -34,7 +34,12 @@ The regression knows three cores. `inorder` is the 5-stage pipeline. `ooo`
 and `ss` are the same RTL, the out-of-order core, built one instruction wide
 (scalar) and two wide (superscalar).
 
-Requires Python 3.10+ and Icarus Verilog (`iverilog`, `vvp`) on the PATH.
+Requires Python 3.10+ and Icarus Verilog (`iverilog`, `vvp`) on the PATH. The
+`rtl`, `bench` and `sweep` stages can use Verilator 5 instead
+(`--sim verilator`), which takes longer to compile a machine and then runs
+about 80 times faster; it is what makes the real programs
+([REAL_PROGRAMS.md](REAL_PROGRAMS.md)) practical. The checks are the same, and
+both simulators count the same cycles on every run of the `bench` stage.
 Generated files go to `build/`. The exit status is non-zero on any failure.
 
 | Stage | What it checks |
@@ -873,8 +878,11 @@ without simulating.
   specification shared by all of them would still pass. If the tool
   restriction is ever relaxed, running `riscv-tests` under WSL is the single
   most valuable addition.
-- **No C programs**, so benchmarks are hand-written kernels and performance
-  numbers are indicative rather than comparable with published figures.
+- **C programs run only outside the regression.** The 19 programs of Embench
+  1.0 ([REAL_PROGRAMS.md](REAL_PROGRAMS.md)) are built with GCC, check their
+  own results, and pass on the golden model and on 28 machines. They need
+  tools the regression does not, so it does not include them. Performance
+  numbers remain indicative rather than comparable with published figures.
 - **Simulation only.** Nothing is synthesised; timing and area are not
   evaluated.
 - **Trace comparison is only as good as the programs run.** Coverage is

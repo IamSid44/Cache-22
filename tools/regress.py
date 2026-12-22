@@ -8,6 +8,7 @@
     python tools/regress.py rtl --core ss    # one core: inorder, ooo or ss
     python tools/regress.py bench --update-results
     python tools/regress.py sweep            # docs/SWEEPS.md and its charts
+    python tools/regress.py bench --sim verilator   # the same runs, compiled: much faster
 
 Stages
   unit    Python unit tests of the tools (tools/tests/)
@@ -23,6 +24,7 @@ Generated files go to build/. The exit status is non-zero if anything fails.
 import argparse
 import concurrent.futures
 import io
+import itertools
 import json
 import math
 import os
@@ -31,6 +33,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
 import zlib
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -46,6 +49,13 @@ LOGS = os.path.join(tempfile.gettempdir(), "riscv-processor-cache-logs")
 # No single run takes more than a minute or two; one that takes this long has
 # stopped advancing.
 RUN_SECONDS = 1200
+# The testbench counts cycles in a 32-bit integer.
+MAX_CYCLES = 2_000_000_000
+# What simulates the cores: "icarus", or "verilator" (--sim), which compiles
+# each machine to a program that takes longer to build and runs far faster.
+SIMULATOR = "icarus"
+# A Verilator build needs a few hundred MB, so only some run side by side.
+VERILATOR_BUILDS = threading.Semaphore(max(1, min(6, (os.cpu_count() or 4) // 2)))
 # The core testbench's option for each cache's event log.
 LOG_ARGS = {"ic": "icache_log", "dc": "dcache_log", "l2": "l2cache_log"}
 
@@ -504,6 +514,13 @@ def have_icarus():
     return bool(shutil.which("iverilog") and shutil.which("vvp"))
 
 
+def missing_simulator():
+    """None if the simulator for the cores is installed, otherwise a message."""
+    if SIMULATOR == "verilator":
+        return None if shutil.which("verilator") else "verilator not found on PATH"
+    return None if have_icarus() else "iverilog/vvp not found on PATH"
+
+
 def pool_map(function, items):
     with concurrent.futures.ThreadPoolExecutor(os.cpu_count() or 4) as pool:
         return list(pool.map(function, items))
@@ -575,6 +592,8 @@ def build_core(core, config_name):
     params = {key: value for key, value in CONFIGS[config_name]["params"].items()
               if core in OOO or key not in OOO_PARAMS}
     params.update(CORES[core]["params"])
+    if SIMULATOR == "verilator":
+        return build_verilator(core, config_name, params)
     out = os.path.join(BUILD, "rtl", f"{core}-{config_name}.vvp")
     os.makedirs(os.path.dirname(out), exist_ok=True)
     command = (["iverilog", "-g2012", f"-DCORE={CORES[core]['top']}", "-o", rel(out)]
@@ -587,6 +606,29 @@ def build_core(core, config_name):
     return out
 
 
+def build_verilator(core, config_name, params):
+    """The same machine compiled by Verilator (5 or later, for the
+    testbench's delays) into an executable."""
+    folder = os.path.join(BUILD, "verilator", f"{core}-{config_name}")
+    os.makedirs(folder, exist_ok=True)
+    command = (["verilator", "--binary", "--timing", "-O3", "--x-initial", "0", "-Wno-lint",
+                "-Wno-fatal", "--top-module", "core_tb", "-CFLAGS", "-O2", "-j", "2",
+                "-Mdir", folder, "-o", "sim", f"-DCORE={CORES[core]['top']}"]
+               + [f"-D{name}" for name in CORES[core]["defines"]]
+               + [f"-G{key}={value}" for key, value in params.items()]
+               + rtl_sources(core) + ["tb/sim_memory.sv", "tb/core_tb.sv"])
+    with VERILATOR_BUILDS:
+        proc = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
+    if proc.returncode:
+        raise RuntimeError("compile error:\n" + (proc.stderr or proc.stdout))
+    return os.path.join(folder, "sim")
+
+
+def simulation(built):
+    """The command that runs what build_core returned."""
+    return ["vvp", "-n", rel(built)] if built.endswith(".vvp") else [built]
+
+
 def run_rtl(vvp_file, hex_file, trace_file, plusargs=(), max_cycles=5_000_000, max_events=0):
     """Run one program."""
     if os.path.exists(trace_file):
@@ -594,7 +636,7 @@ def run_rtl(vvp_file, hex_file, trace_file, plusargs=(), max_cycles=5_000_000, m
     # The cycle limit ends a run in which the core hangs.
     try:
         proc = subprocess.run(
-            ["vvp", "-n", rel(vvp_file), f"+hex={rel(hex_file)}",
+            [*simulation(vvp_file), f"+hex={rel(hex_file)}",
              f"+trace={rel(trace_file)}", f"+max_cycles={max_cycles}",
              f"+max_events={max_events}", *plusargs],
             cwd=ROOT, capture_output=True, text=True, errors="replace", timeout=RUN_SECONDS)
@@ -620,20 +662,21 @@ def run_rtl(vvp_file, hex_file, trace_file, plusargs=(), max_cycles=5_000_000, m
 
 
 def compare_traces(golden_file, rtl_file):
-    """None if identical, otherwise a description of the first difference."""
-    with open(golden_file, encoding="ascii") as handle:
-        golden = handle.read().splitlines()
+    """None if identical, otherwise a description of the first difference.
+    Reads a line at a time: a long program's trace is hundreds of MB."""
     try:
-        with open(rtl_file, encoding="ascii") as handle:
-            actual = handle.read().splitlines()
+        with open(golden_file, encoding="ascii") as golden, \
+             open(rtl_file, encoding="ascii") as actual:
+            for number, (want, got) in enumerate(itertools.zip_longest(golden, actual), 1):
+                if want is None or got is None:
+                    return (f"trace length: the {'golden' if want is None else 'rtl'} trace "
+                            f"ends after {number - 1} lines, the other goes on (identical "
+                            "up to there)")
+                if want != got:
+                    return (f"trace line {number}: golden [{want.rstrip()}] "
+                            f"rtl [{got.rstrip()}]")
     except FileNotFoundError:
         return "RTL produced no trace"
-    for number, (want, got) in enumerate(zip(golden, actual), 1):
-        if want != got:
-            return f"trace line {number}: golden [{want}] rtl [{got}]"
-    if len(golden) != len(actual):
-        return (f"trace length: golden {len(golden)} lines, rtl {len(actual)} "
-                f"lines (identical up to line {min(len(golden), len(actual))})")
     return None
 
 
@@ -687,7 +730,7 @@ def check_cache_log(side, log_file, kept, model, final, keep=False):
 def memory_difference(vvp_file, hex_file, plusargs, max_cycles, sim, stem):
     """Run again with a memory dump, to say where the final image differs."""
     dump = stem + ".memdump"
-    subprocess.run(["vvp", "-n", rel(vvp_file), f"+hex={rel(hex_file)}",
+    subprocess.run([*simulation(vvp_file), f"+hex={rel(hex_file)}",
                     f"+max_cycles={max_cycles}", f"+memdump={rel(dump)}", *plusargs],
                    cwd=ROOT, capture_output=True, text=True, errors="replace")
     try:
@@ -717,7 +760,7 @@ def check_on_rtl(vvp_file, core, config_name, label, golden, cache_check=True,
         per_instr = 16 + (transfers + params.get("L2_WBUF_ENTRIES", 0)) * (
             4 * (cfg["latency"] + cfg["jitter"])
             + 2 * (params.get("L2_HIT_LATENCY", 4) + params.get("L2_HIT_JITTER", 0)) + 8)
-    max_cycles = per_instr * (sim.retired + sim.trap_count) + 5_000
+    max_cycles = min(MAX_CYCLES, per_instr * (sim.retired + sim.trap_count) + 5_000)
     plusargs = [f"+mem_latency={cfg['latency']}", f"+mem_jitter={cfg['jitter']}",
                 f"+mem_seed={zlib.crc32(label.encode()) & 0xFFFF}"]
     run_stem = os.path.join(BUILD, "rtl", core, config_name,
@@ -854,8 +897,8 @@ def stage_blocks(args):
 
 
 def stage_rtl(args):
-    if not have_icarus():
-        return [("rtl", False, "iverilog/vvp not found on PATH")]
+    if missing_simulator():
+        return [("rtl", False, missing_simulator())]
     results = []
     wanted = args.c.split(",") if args.c else VERIFY_CONFIGS
     for core in ([args.core] if args.core else list(CORES)):
@@ -977,8 +1020,8 @@ def stage_bench(args):
         if args.update_results:
             update_results_doc(markdown)
         return [("bench: tables rebuilt from the last run", True, rel(stats_file))]
-    if not have_icarus():
-        return [("bench", False, "iverilog/vvp not found on PATH")]
+    if missing_simulator():
+        return [("bench", False, missing_simulator())]
     all_kernels = program_sources(args, ["bench"])
     goldens = prepare_goldens(all_kernels, args)
     results, table = [], {}
@@ -1683,8 +1726,8 @@ def stage_sweep(args):
             return [("sweep: document", False, f"no {rel(data_file)}; run the sweep stage first")]
         written = sweep.write_outputs(ROOT, data)
         return [("sweep: document and charts rebuilt", True, f"{len(written)} files")]
-    if not have_icarus():
-        return [("sweep", False, "iverilog/vvp not found on PATH")]
+    if missing_simulator():
+        return [("sweep", False, missing_simulator())]
     # The document needs every kernel at every point, so -k does not apply.
     everything = argparse.Namespace(k=None, max=args.max)
     kernels = program_sources(everything, ["bench"])
@@ -1804,6 +1847,8 @@ def main(argv=None):
     parser.add_argument("--full", action="store_true",
                         help="rtl stage: every kernel in every configuration "
                              "(default: a tenth of them outside the measured machines)")
+    parser.add_argument("--sim", choices=("icarus", "verilator"), default="icarus",
+                        help="rtl, bench and sweep stages: what simulates the cores")
     parser.add_argument("--no-cache-check", action="store_true",
                         help="rtl stage: do not replay the caches' event logs "
                              "against the cache model")
@@ -1813,6 +1858,8 @@ def main(argv=None):
                         help="bench and sweep stages: rebuild the tables (and charts) "
                              "from the counters of the last run instead of simulating")
     args = parser.parse_args(argv)
+    global SIMULATOR
+    SIMULATOR = args.sim
     unknown = [s for s in args.stages if s not in STAGES]
     if unknown:
         parser.error(f"unknown stage(s): {', '.join(unknown)}")

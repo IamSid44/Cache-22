@@ -99,7 +99,7 @@ Fixed before the work began:
 
 | Topic | Decision |
 | --- | --- |
-| Tools | Icarus Verilog and Python on Windows only. No GNU toolchain, Spike or Verilator. |
+| Tools | Icarus Verilog and Python on Windows only. No GNU toolchain, Spike or Verilator. (Revised after Phase 10 for the measurements on real programs alone, which need a RISC-V GCC and, in practice, Verilator. The regression still needs neither.) |
 | HDL | The SystemVerilog subset that `iverilog -g2012` accepts: packages, enums, packed structs, `always_ff`/`always_comb`. Checked on the installed Icarus 12 before any RTL was written. |
 | ISA | RV64I plus the machine-mode pieces needed for traps: `mstatus mtvec mepc mcause mtval mscratch`, the CSR instructions, `ecall ebreak mret`. |
 | Scope | Simulation in Icarus Verilog only, verifying functional correctness. No synthesis, FPGA or timing work. |
@@ -899,6 +899,44 @@ passes (315 of 315 groups).
 This was the last phase. The out-of-order improvements and the two
 multicore phases that were planned after it are in section 6.
 
+### After Phase 10 - Real programs (done)
+
+An addition to the measurements, not to the processor: no RTL changed. Every
+average so far was over kernels written for this project, each to show one
+effect, so it depended on which kernels had been written.
+
+- **Cycles.** `tools/real.py` compiles all 19 programs of Embench 1.0 for
+  RV64I with GCC and runs them on the 28 machines of RESULTS.md, with every
+  check of the regression. All 532 runs pass.
+- **Miss rates.** The first trace of each of 49 SPEC CPU2006 and CPU2017
+  benchmarks, from the public ChampSim set, is replayed through data caches
+  of 1 to 64 KiB by `tools/replay.c`. A unit test holds it to the cache
+  model's counts.
+- **Mispredictions.** A model of the predictor, fed with the golden model's
+  trace, says which branches the RTL gets wrong. A unit test holds it to the
+  RTL's counts on all 19 programs.
+- **Verilator** can now simulate the cores (`--sim verilator`), because the
+  longest programs would take hours each in Icarus Verilog.
+- **Rule set in advance.** Every program of both suites is used, chosen before
+  any result was seen, whatever it shows.
+
+Found:
+
+- The caches, the predictor, the second slot and the second level hold up.
+- One-wide out-of-order execution does not: 0.99x over the pipeline, where
+  the kernels gave 1.03x. That strengthens the case for Phase 11 in section
+  6, and for early recovery before its other two items.
+- The largest wait is for instructions (21% of the cycles), which only one
+  kernel shows.
+- Half of the branches still mispredicted are in the routines that multiply
+  and divide in software, so the missing instructions also cost
+  mispredictions.
+- Inclusion mostly takes back busy data, where on the kernels it took code.
+- LRU misses less than random replacement, as expected; the opposite result
+  of Phase 10 belongs to the kernels.
+
+The results are in [REAL_PROGRAMS.md](REAL_PROGRAMS.md).
+
 ## 5. Benchmark kernels
 
 The kernels in `sw/bench/` are the project's pitch. Each is a small
@@ -964,8 +1002,10 @@ Design choices proposed for these phases:
 
 #### Phase 11 - Making out-of-order pay
 
-Out-of-order execution at width 1 is worth 1.03x over the in-order core
-(RESULTS.md). [ARCHITECTURE.md](ARCHITECTURE.md) section 10 names the
+Out-of-order execution at width 1 is worth 1.03x over the in-order core on
+the kernels (RESULTS.md) and 0.99x on real programs, where the later repair of
+mispredictions costs more than the hidden waits save
+([REAL_PROGRAMS.md](REAL_PROGRAMS.md)). [ARCHITECTURE.md](ARCHITECTURE.md) section 10 names the
 reasons, and this phase removes three of them. Each is a parameter, so each
 is measured on its own, and with all three off the core is the Phase 7 core
 cycle for cycle.

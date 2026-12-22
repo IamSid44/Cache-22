@@ -8,6 +8,7 @@ its exit code.
 | --- | --- |
 | [`tests/`](tests/) | Directed programs: each targets one area of the instruction set or one mechanism of the cores |
 | [`bench/`](bench/) | Benchmark kernels: each makes one component's effect, or its limit, visible in the cycle count |
+| [`embench/`](embench/) | Start-up code, linker script and board support for C programs. `tools/real.py` downloads Embench 1.0 and builds it with these; the programs themselves are not in this repository |
 
 The platform every program runs on:
 
